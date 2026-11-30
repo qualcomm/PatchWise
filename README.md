@@ -43,6 +43,7 @@
 ### Prerequisites
 
 - Python 3.10 or newer
+- `uv` for source installs from the checked-in lockfile
 - Access to a Linux kernel git repository
 - Docker installed, with permissions to run Docker commands (PatchWise runs reviews inside Docker containers)
 
@@ -66,6 +67,18 @@
    ```bash
    pip install git+https://github.com/qualcomm/PatchWise.git@main
    ```
+
+   For a source install using the checked-in `uv.lock`, clone the repository
+   and sync the environment from its root:
+
+   ```bash
+   git clone https://github.com/qualcomm/PatchWise.git
+   cd PatchWise
+   uv sync --locked
+   uv run --locked patchwise --help
+   ```
+
+   `uv sync --locked` installs PatchWise and its dependencies using the lockfile.
 
 1. **Set up your API key:**
 
