@@ -210,10 +210,26 @@ def fixer(manager):
     return fixer
 
 
-def test_generate_git_patch_decodes_output_and_supplies_commit_message(fixer, manager):
+@pytest.mark.parametrize(
+    "fixer_cls",
+    [AiFix, CheckpatchFixer],
+    ids=["ai-fix", "checkpatch-fixer"],
+)
+def test_generate_git_patch_decodes_output_and_preserves_commit_message(
+    manager, fixer_cls
+):
+    fixer = object.__new__(fixer_cls)
+    fixer.patch_review = SimpleNamespace(docker_manager=manager)
+    fixer.logger = Mock()
+    commit_message = (
+        "Subject 中文\n\n"
+        "Body text.\n\n"
+        "Co-authored-by: Contributor <contributor@example.invalid>\n"
+        "Signed-off-by: Someone <someone@example.invalid>\n"
+    )
     manager.exec_command.side_effect = [
         DockerExecResult(1, b"", b""),
-        DockerExecResult(0, "Subject 中文\n\nSigned-off-by: Someone\n".encode(), b""),
+        DockerExecResult(0, commit_message.encode(), b""),
         DockerExecResult(0, b"", b""),
         DockerExecResult(0, b"patch\xff\n", b""),
     ]
@@ -221,7 +237,7 @@ def test_generate_git_patch_decodes_output_and_supplies_commit_message(fixer, ma
     assert manager.exec_command.call_args_list[2] == call(
         ["git", "commit", "-a", "--amend", "-F", "-"],
         cwd=str(manager.kernel_dir),
-        input="Subject 中文\n",
+        input=commit_message,
     )
 
 

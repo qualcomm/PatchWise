@@ -24,33 +24,6 @@ class AiFix:
             enable_edit_tools=True,
         )
 
-    @classmethod
-    def _strip_trailers(cls, msg: str) -> str:
-        """Drop attribution and routing trailers from a commit message.
-
-        Shared by all AI fixers that amend the current HEAD commit message
-        before generating an mbox-format patch.
-        """
-        stripped_trailers = (
-            "co-authored-by",
-            "signed-off-by",
-            "reviewed-by",
-            "acked-by",
-            "tested-by",
-            "cc",
-            "change-id",
-        )
-        kept: list[str] = []
-        for line in msg.splitlines():
-            lower = line.strip().lower()
-            if any(lower.startswith(f"{t}:") for t in stripped_trailers):
-                continue
-            kept.append(line)
-        # Strip trailing blank lines
-        while kept and not kept[-1].strip():
-            kept.pop()
-        return "\n".join(kept) + "\n"
-
     def _generate_git_patch(self) -> str:
         """Produce an mbox-format patch reflecting the AI's working-tree edits.
 
@@ -70,13 +43,13 @@ class AiFix:
             self.logger.debug("No working-tree changes from AI; no patch fix.")
             return ""
 
-        # Read current commit message and strip trailers
+        # Read the current commit message unchanged
         result = self.patch_review.docker_manager.exec_command(
             ["git", "log", "-1", "--format=%B"], cwd=kernel_dir
         )
         if result.exit_code != 0:
             raise RuntimeError(f"git log failed: {result.stderr_text()}")
-        new_msg = self._strip_trailers(result.stdout_text())
+        new_msg = result.stdout_text()
 
         # Amend HEAD with the AI's edits
         result = self.patch_review.docker_manager.exec_command(
