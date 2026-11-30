@@ -4,23 +4,15 @@
 """Sparse error fixer using AI with targeted file edits.
 
 This fixer applies script-based fixes first, then uses AI with verification tools.
-Includes RAG-based retrieval of kernel documentation for enhanced context.
+The model looks up kernel documentation using navigation tools.
 """
 
 import os
-from typing import List
 
 from patchwise.patch_review.ai_fix import AiFix
 from patchwise.patch_review.static_analysis.sparse import Sparse
 from patchwise.patch_review.decorators import register_fix
 from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS
-
-try:
-    from patchwise.patch_review.ai_fix.kernel_docs_rag import KernelDocRAG
-    RAG_AVAILABLE = True
-except ImportError:
-    RAG_AVAILABLE = False
-    KernelDocRAG = None
 
 
 @register_fix(Sparse)
@@ -73,11 +65,14 @@ that the issues are fixed. If issues remain, iterate and fix them.
 
 1. **write_file_str**: Edit source files (exact-text replacement)
 2. **run_sparse**: Verify your fixes by running sparse
-3. **read_file**: Read file contents to understand context
+3. **read_file**: Read source files or selected documentation lines
+4. **search_docs**: Find relevant guidance in the kernel Documentation/ tree
+5. **read_doc**: Read a kernel documentation file
+6. **Navigation tools**: Inspect definitions, callers, and related source
 
 ## Workflow
 
-1. Make targeted edits to fix issues
+1. Look up relevant kernel documentation, then make targeted edits to fix issues
 2. Run `run_sparse` to verify fixes
 3. If issues remain, iterate and fix them
 4. Continue until sparse passes or no more improvements possible
@@ -95,8 +90,12 @@ Focus on the remaining issues that require code understanding.
 You will receive a patch diff, its commit text, and remaining sparse issues.
 Script-based fixes have already been applied to the working tree.
 
-Use the read-only tools to explore the kernel source as needed, then use
-write_file_str to apply the corrections.
+Use the navigation tools to inspect the kernel source and look up documentation
+before choosing a fix. Use search_docs to locate guidance for the diagnostic,
+then read_doc or read_file to read the relevant documentation. Start with
+Documentation/process/coding-style.rst and Documentation/dev-tools/sparse.rst
+when applicable. Follow the guidance in this kernel checkout.
+Use write_file_str to apply the corrections.
 
 **CRITICAL**: After making changes, use the `run_sparse` tool to verify
 that your fixes actually resolved the issues. This is a self-correction loop.
@@ -163,10 +162,6 @@ Add NULL checks before dereferencing pointers.
 - Understand the context before making type/annotation changes
 """
 
-    def __init__(self, patch_review, review_result: str):
-        super().__init__(patch_review, review_result)
-        self.rag = None
-
     def _apply_script_fixes(self) -> bool:
         """Write working-tree fixes without committing.
 
@@ -194,7 +189,9 @@ Add NULL checks before dereferencing pointers.
                 continue
             try:
                 full_container_path = os.path.join(kernel_dir, file_path)
-                content = self.patch_review.docker_manager.read_file(full_container_path)
+                content = self.patch_review.docker_manager.read_file(
+                    full_container_path
+                )
                 if not content or not isinstance(content, str):
                     self.logger.warning(f"Failed to read {file_path} from container")
                     continue
@@ -228,45 +225,25 @@ Add NULL checks before dereferencing pointers.
         if result.exit_code != 0 or not current_diff:
             current_diff = self.patch_review.diff
 
-        # Stage 2: AI loop with RAG context and self-correction via run_sparse.
-        self.logger.info("Stage 2: Using AI with verification loop and RAG context...")
+        # Stage 2: Inspect source/documentation, edit, and verify with sparse.
+        self.logger.info(
+            "Stage 2: Using AI with documentation navigation and verification..."
+        )
+        formatted_prompt = self.SPARSE_FIX_PROMPT_TEMPLATE.format(
+            commit_text=self.patch_review.commit.message,
+            diff=current_diff,
+            sparse_issues=sparse_output,
+        )
+        self.logger.debug(f"Formatted prompt for sparse fix:\n{formatted_prompt}")
 
-        rag_manager = None
-        if RAG_AVAILABLE and KernelDocRAG:
-            try:
-                host_repo_dir = str(self.patch_review.repo.working_dir)
-                rag_manager = KernelDocRAG(host_repo_dir, logger=self.logger)
-                rag_manager.__enter__()
-            except Exception as e:
-                self.logger.warning(f"Failed to initialize RAG system: {e}")
-
-        try:
-            issue_types = self._extract_sparse_issue_types(sparse_output)
-            rag_context = ""
-            if rag_manager and issue_types:
-                rag_context = rag_manager.get_sparse_guidelines(issue_types)
-
-            formatted_prompt = self.SPARSE_FIX_PROMPT_TEMPLATE.format(
-                commit_text=self.patch_review.commit.message,
-                diff=current_diff,
-                sparse_issues=sparse_output,
-            )
-            if rag_context:
-                formatted_prompt += f"\n\n{rag_context}"
-
-            self.logger.debug(f"Formatted prompt for sparse fix:\n{formatted_prompt}")
-
-            messages = [
-                {"role": "system", "content": self.get_sparse_fix_system_prompt()},
-                {"role": "user", "content": formatted_prompt},
-            ]
-            final_response = self.agent.run_agent_loop(
-                messages, allowed_tools=self.FIX_TOOLS
-            )
-            self.logger.debug(f"Sparse-fix agent final response: {final_response!r}")
-        finally:
-            if rag_manager:
-                rag_manager.__exit__(None, None, None)
+        messages = [
+            {"role": "system", "content": self.get_sparse_fix_system_prompt()},
+            {"role": "user", "content": formatted_prompt},
+        ]
+        final_response = self.agent.run_agent_loop(
+            messages, allowed_tools=self.FIX_TOOLS
+        )
+        self.logger.debug(f"Sparse-fix agent final response: {final_response!r}")
 
         try:
             patch_fix = self._generate_git_patch()
@@ -275,31 +252,3 @@ Add NULL checks before dereferencing pointers.
             return ""
 
         return patch_fix
-    
-    def _extract_sparse_issue_types(self, sparse_output: str) -> List[str]:
-        """
-        Extract issue types from sparse output.
-        
-        Args:
-            sparse_output: Sparse error/warning output
-            
-        Returns:
-            List of issue type strings
-        """
-        issue_types = []
-        
-        for line in sparse_output.split('\n'):
-            line_lower = line.lower()
-            if 'address space' in line_lower or '__user' in line_lower or '__iomem' in line_lower:
-                issue_types.append('address space annotations')
-            if 'endian' in line_lower or '__le' in line_lower or '__be' in line_lower:
-                issue_types.append('endianness')
-            if 'static' in line_lower or 'symbol' in line_lower:
-                issue_types.append('static declaration')
-            if 'context' in line_lower or 'lock' in line_lower:
-                issue_types.append('lock context')
-            if 'cast' in line_lower or 'type' in line_lower:
-                issue_types.append('type casting')
-        
-        # Return unique issue types
-        return list(set(issue_types))

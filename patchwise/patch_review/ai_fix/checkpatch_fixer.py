@@ -4,40 +4,22 @@
 """Checkpatch error fixer using AI with targeted file edits.
 
 This fixer applies script-based fixes first, then uses AI with verification tools.
-Includes RAG-based retrieval of kernel documentation for enhanced context.
+The model looks up kernel documentation using navigation tools.
 """
 
 import os
 import re
-import tempfile
-from pathlib import Path
-from typing import List
 
 from patchwise.patch_review.ai_fix import AiFix
+from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS
 from patchwise.patch_review.static_analysis.checkpatch import Checkpatch
 from patchwise.patch_review.decorators import register_fix
-
-try:
-    from patchwise.patch_review.ai_fix.kernel_docs_rag import KernelDocRAG
-    RAG_AVAILABLE = True
-except ImportError:
-    RAG_AVAILABLE = False
-    KernelDocRAG = None
 
 
 @register_fix(Checkpatch)
 class CheckpatchFixer(AiFix):
-    TRAILER_PREFIXES_TO_PRESERVE = (
-        "Signed-off-by:",
-        "Co-authored-by:",
-        "Reviewed-by:",
-        "Acked-by:",
-        "Tested-by:",
-        "Cc:",
-    )
-
-    # checkpatch reports file:line, so edit and re-verify; no navigation needed.
-    FIX_TOOLS = ["read_file", "run_checkpatch", "write_file_str"]
+    # Inspect source and documentation, then edit and re-verify.
+    FIX_TOOLS = NAVIGATION_TOOLS + ["run_checkpatch", "write_file_str"]
 
     """AI-powered checkpatch fixer based on checkpatch findings.
 
@@ -83,11 +65,14 @@ that the issues are fixed. If issues remain, iterate and fix them.
 
 1. **write_file_str**: Edit source files
 2. **run_checkpatch**: Verify your fixes by running checkpatch
-3. **read_file**: Read file contents to understand context
+3. **read_file**: Read source files or selected documentation lines
+4. **search_docs**: Find relevant guidance in the kernel Documentation/ tree
+5. **read_doc**: Read a kernel documentation file
+6. **Navigation tools**: Inspect definitions, callers, and related source
 
 ## Workflow
 
-1. Make targeted edits to fix issues
+1. Look up relevant kernel documentation, then make targeted edits to fix issues
 2. Run `run_checkpatch` to verify fixes
 3. If issues remain, iterate and fix them
 4. Continue until checkpatch passes or no more improvements possible
@@ -105,8 +90,12 @@ Focus on the remaining issues that require code understanding.
 You will receive a patch diff, its commit text, and remaining checkpatch issues.
 Script-based fixes have already been applied for simple issues.
 
-Use the read-only tools to explore the kernel source as needed, then use
-write_file_str to apply the corrections.
+Use the navigation tools to inspect the kernel source and look up documentation
+before choosing a fix. Use search_docs to locate guidance for the diagnostic,
+then read_doc or read_file to read the relevant documentation. Start with
+Documentation/process/coding-style.rst and Documentation/dev-tools/checkpatch.rst
+when applicable. Follow the guidance in this kernel checkout.
+Use write_file_str to apply the corrections.
 
 **CRITICAL**: After making changes, use the `run_checkpatch` tool to verify
 that your fixes actually resolved the issues. This is a self-correction loop.
@@ -149,24 +138,16 @@ that your fixes actually resolved the issues. This is a self-correction loop.
 - If unsure, make no changes to that specific issue
 """
 
-    def __init__(self, patch_review, review_result: str):
-        """Initialize with custom tools for checkpatch verification and RAG."""
-        super().__init__(patch_review, review_result)
-        
-        # RAG will be initialized in context manager during run()
-        self.rag = None
-
-
     def _apply_script_fixes(self) -> bool:
         """Apply script-based fixes to the working tree before AI processing.
-        
+
         This applies simple, deterministic fixes that don't require AI:
         - Trailing whitespace removal
         - DOS line ending conversion
         - Space before tab fixes
         - Basic SPDX license fixes
         - checkpatch.pl --fix if available
-        
+
         Returns:
             True if any fixes were applied, False otherwise
         """
@@ -183,49 +164,67 @@ that your fixes actually resolved the issues. This is a self-correction loop.
             return False
 
         modified_files = [f.strip() for f in stdout.splitlines() if f.strip()]
-        self.logger.info(f"Found {len(modified_files)} modified files to process: {modified_files}")
-        
+        self.logger.info(
+            f"Found {len(modified_files)} modified files to process: {modified_files}"
+        )
+
         for file_path in modified_files:
             try:
                 # Construct full container path (absolute path inside container)
                 full_container_path = os.path.join(kernel_dir, file_path)
-                
-                self.logger.debug(f"Reading {file_path} from container (full path: {full_container_path})...")
+
+                self.logger.debug(
+                    f"Reading {file_path} from container (full path: {full_container_path})..."
+                )
                 # Read file from container using docker_manager.read_file() with absolute path
-                content = self.patch_review.docker_manager.read_file(full_container_path)
-                
+                content = self.patch_review.docker_manager.read_file(
+                    full_container_path
+                )
+
                 if not content or not isinstance(content, str):
-                    self.logger.warning(f"Failed to read {file_path} from container (got {type(content).__name__})")
+                    self.logger.warning(
+                        f"Failed to read {file_path} from container (got {type(content).__name__})"
+                    )
                     continue
-                
-                self.logger.debug(f"Successfully read {file_path}, size: {len(content)} bytes")
+
+                self.logger.debug(
+                    f"Successfully read {file_path}, size: {len(content)} bytes"
+                )
                 original_content = content
-                
+
                 # Fix trailing whitespace
                 content = self._fix_trailing_whitespace(content)
-                
+
                 # Fix DOS line endings
-                content = content.replace('\r\n', '\n').replace('\r', '\n')
-                
+                content = content.replace("\r\n", "\n").replace("\r", "\n")
+
                 # Fix space before tab
                 content = self._fix_space_before_tab(content)
-                
+
                 # Fix SPDX license (basic cases)
                 content = self._fix_spdx_license(content, file_path)
-                
+
                 if content != original_content:
-                    self.logger.debug(f"Content changed for {file_path}, writing back to container...")
+                    self.logger.debug(
+                        f"Content changed for {file_path}, writing back to container..."
+                    )
                     # Write file back to container using docker_manager.write_file() with absolute path
-                    success = self.patch_review.docker_manager.write_file(full_container_path, content)
-                    
+                    success = self.patch_review.docker_manager.write_file(
+                        full_container_path, content
+                    )
+
                     if success:
                         changes_made = True
-                        self.logger.info(f"✓ Applied script fixes to {file_path} (wrote {len(content)} bytes)")
+                        self.logger.info(
+                            f"✓ Applied script fixes to {file_path} (wrote {len(content)} bytes)"
+                        )
                     else:
-                        self.logger.warning(f"✗ Failed to write {file_path} to container")
+                        self.logger.warning(
+                            f"✗ Failed to write {file_path} to container"
+                        )
                 else:
                     self.logger.debug(f"No changes needed for {file_path}")
-                    
+
             except Exception as e:
                 self.logger.warning(f"Error applying script fixes to {file_path}: {e}")
                 continue
@@ -236,7 +235,9 @@ that your fixes actually resolved the issues. This is a self-correction loop.
             changes_made = True
             self.logger.info("✓ checkpatch.pl --fix-inplace completed successfully")
         else:
-            self.logger.debug("checkpatch.pl --fix-inplace not available or produced no fixes")
+            self.logger.debug(
+                "checkpatch.pl --fix-inplace not available or produced no fixes"
+            )
 
         # Commit the script fixes if any were made
         if changes_made:
@@ -250,7 +251,7 @@ that your fixes actually resolved the issues. This is a self-correction loop.
                 )
             else:
                 self.logger.debug("git add -u successful")
-            
+
             result = self.patch_review.docker_manager.exec_command(
                 ["git", "commit", "--amend", "--no-edit"], cwd=kernel_dir
             )
@@ -267,43 +268,43 @@ that your fixes actually resolved the issues. This is a self-correction loop.
 
     def _fix_trailing_whitespace(self, content: str) -> str:
         """Remove trailing whitespace from all lines."""
-        lines = content.split('\n')
+        lines = content.split("\n")
         fixed_lines = [line.rstrip() for line in lines]
-        return '\n'.join(fixed_lines)
+        return "\n".join(fixed_lines)
 
     def _fix_space_before_tab(self, content: str) -> str:
         """Fix space before tab issues."""
-        lines = content.split('\n')
+        lines = content.split("\n")
         fixed_lines = []
         for line in lines:
-            while line.startswith(' \t'):
-                line = line.replace(' \t', '\t', 1)
+            while line.startswith(" \t"):
+                line = line.replace(" \t", "\t", 1)
             fixed_lines.append(line)
-        return '\n'.join(fixed_lines)
+        return "\n".join(fixed_lines)
 
     def _fix_spdx_license(self, content: str, file_path: str) -> str:
         """Fix SPDX license identifier format based on file type."""
-        lines = content.split('\n')
-        
+        lines = content.split("\n")
+
         for i, line in enumerate(lines):
-            if 'SPDX-License-Identifier' not in line:
+            if "SPDX-License-Identifier" not in line:
                 continue
-                
-            if file_path.endswith('.c'):
-                if line.strip().startswith('/*') and 'SPDX-License-Identifier' in line:
-                    match = re.search(r'SPDX-License-Identifier:\s*([^*\s]+)', line)
+
+            if file_path.endswith(".c"):
+                if line.strip().startswith("/*") and "SPDX-License-Identifier" in line:
+                    match = re.search(r"SPDX-License-Identifier:\s*([^*\s]+)", line)
                     if match:
                         license_id = match.group(1)
-                        lines[i] = f'// SPDX-License-Identifier: {license_id}'
-                        
-            elif file_path.endswith('.h'):
-                if line.strip().startswith('//') and 'SPDX-License-Identifier' in line:
-                    match = re.search(r'SPDX-License-Identifier:\s*(.+)', line)
+                        lines[i] = f"// SPDX-License-Identifier: {license_id}"
+
+            elif file_path.endswith(".h"):
+                if line.strip().startswith("//") and "SPDX-License-Identifier" in line:
+                    match = re.search(r"SPDX-License-Identifier:\s*(.+)", line)
                     if match:
                         license_id = match.group(1).strip()
-                        lines[i] = f'/* SPDX-License-Identifier: {license_id} */'
-        
-        return '\n'.join(lines)
+                        lines[i] = f"/* SPDX-License-Identifier: {license_id} */"
+
+        return "\n".join(lines)
 
     def _try_checkpatch_fix(self, kernel_dir: str) -> bool:
         """Try to apply checkpatch.pl --fix entirely inside the container.
@@ -323,16 +324,16 @@ that your fixes actually resolved the issues. This is a self-correction loop.
                 (
                     "set -e; "
                     "CHECKPATCH=scripts/checkpatch.pl; "
-                    "if [ ! -x \"$CHECKPATCH\" ]; then exit 1; fi; "
+                    'if [ ! -x "$CHECKPATCH" ]; then exit 1; fi; '
                     "TMP=$(mktemp /tmp/checkpatch.XXXXXX.patch); "
-                    "git format-patch -1 --stdout HEAD >\"$TMP\"; "
-                    "\"$CHECKPATCH\" --fix-inplace --no-summary \"$TMP\" || true; "
-                    "FIXED=\"$TMP.EXPERIMENTAL-checkpatch-fixes\"; "
-                    "if [ -f \"$FIXED\" ]; then "
-                    "git apply \"$FIXED\"; "
-                    "rm -f \"$FIXED\"; "
+                    'git format-patch -1 --stdout HEAD >"$TMP"; '
+                    '"$CHECKPATCH" --fix-inplace --no-summary "$TMP" || true; '
+                    'FIXED="$TMP.EXPERIMENTAL-checkpatch-fixes"; '
+                    'if [ -f "$FIXED" ]; then '
+                    'git apply "$FIXED"; '
+                    'rm -f "$FIXED"; '
                     "fi; "
-                    "rm -f \"$TMP\""
+                    'rm -f "$TMP"'
                 ),
             ]
             result = self.patch_review.docker_manager.exec_command(cmd, cwd=kernel_dir)
@@ -353,84 +354,18 @@ that your fixes actually resolved the issues. This is a self-correction loop.
 
     def _has_commit_message_issues(self, checkpatch_output: str) -> bool:
         """Check if checkpatch output contains commit message warnings."""
-        return "COMMIT_MESSAGE" in checkpatch_output or "COMMIT_LOG" in checkpatch_output
-
-    def _extract_preserved_trailers(self, commit_msg: str) -> list[str]:
-        """Extract sign-off / attribution trailers we must preserve."""
-        trailers: list[str] = []
-        for line in commit_msg.splitlines():
-            stripped = line.strip()
-            if any(stripped.startswith(p) for p in self.TRAILER_PREFIXES_TO_PRESERVE):
-                trailers.append(line)
-        return trailers
-
-    def _restore_trailers_if_missing(self, preserved_trailers: list[str]) -> None:
-        """Ensure preserved trailers are present in the current commit message.
-
-        This compensates for base-class _strip_trailers() stripping trailers.
-        We re-attach any sign-off style lines that are missing, so we don't
-        lose Signed-off-by, Co-authored-by, etc.
-        """
-        if not preserved_trailers:
-            return
-
-        kernel_dir = str(self.patch_review.docker_manager.kernel_dir)
-
-        # Read current commit message
-        result = self.patch_review.docker_manager.exec_command(
-            ["git", "log", "-1", "--format=%B"],
-            cwd=kernel_dir,
+        return (
+            "COMMIT_MESSAGE" in checkpatch_output or "COMMIT_LOG" in checkpatch_output
         )
-        if result.exit_code != 0:
-            self.logger.warning(
-                f"Failed to get current commit message for trailer restore: {result.stderr_text()}"
-            )
-            return
-
-        current_msg = result.stdout_text()
-
-        current_lines = current_msg.splitlines()
-        # Track which trailers are already present (string match)
-        existing = set(line.strip() for line in current_lines)
-
-        to_append: list[str] = []
-        for t in preserved_trailers:
-            if t.strip() not in existing:
-                to_append.append(t)
-
-        if not to_append:
-            # Nothing to restore
-            return
-
-        # Build new message: original current_msg (without extra trailing blank lines)
-        # plus missing trailers at the end.
-        while current_lines and not current_lines[-1].strip():
-            current_lines.pop()
-        new_lines = current_lines + to_append
-        new_msg = "\n".join(new_lines).rstrip() + "\n"
-
-        self.logger.debug(
-            f"Restoring {len(to_append)} preserved trailers into commit message"
-        )
-
-        result = self.patch_review.docker_manager.exec_command(
-            ["git", "commit", "--amend", "-F", "-"],
-            cwd=kernel_dir,
-            input=new_msg,
-        )
-        if result.exit_code != 0:
-            self.logger.warning(
-                f"Failed to restore trailers on commit message: {result.stderr_text()}"
-            )
 
     def _fix_commit_message(self, checkpatch_output: str) -> bool:
         """Use LLM to fix commit message issues.
-        
+
         Returns:
             True if commit message was fixed, False otherwise
         """
         kernel_dir = str(self.patch_review.docker_manager.kernel_dir)
-        
+
         # Get current commit message
         result = self.patch_review.docker_manager.exec_command(
             ["git", "log", "-1", "--format=%B"], cwd=kernel_dir
@@ -439,13 +374,13 @@ that your fixes actually resolved the issues. This is a self-correction loop.
             self.logger.warning("Failed to get current commit message")
             return False
         current_message = result.stdout_text()
-        
+
         # Get the diff to provide context
         result = self.patch_review.docker_manager.exec_command(
             ["git", "show", "--format=", "HEAD"], cwd=kernel_dir
         )
         diff_content = result.stdout_text()
-        
+
         # Create prompt for LLM to fix commit message
         prompt = f"""Fix the following commit message to address checkpatch warnings.
 
@@ -478,32 +413,41 @@ Provide ONLY the corrected commit message, nothing else."""
         try:
             # Use the agent's LLM to generate fixed commit message
             import litellm
-            
+
             self.logger.debug(f"Calling LLM with prompt length: {len(prompt)}")
             response = litellm.completion(
                 model=self.agent.model,
                 messages=[
-                    {"role": "system", "content": "You are an expert in Linux kernel development and commit message formatting."},
-                    {"role": "user", "content": prompt}
+                    {
+                        "role": "system",
+                        "content": "You are an expert in Linux kernel development and commit message formatting.",
+                    },
+                    {"role": "user", "content": prompt},
                 ],
-                api_base=self.agent.api_base if hasattr(self.agent, 'api_base') else None,
+                api_base=(
+                    self.agent.api_base if hasattr(self.agent, "api_base") else None
+                ),
             )
-            
+
             fixed_message = response.choices[0].message.content.strip()
-            self.logger.debug(f"LLM returned message type: {type(fixed_message)}, length: {len(fixed_message)}")
-            
+            self.logger.debug(
+                f"LLM returned message type: {type(fixed_message)}, length: {len(fixed_message)}"
+            )
+
             # Remove markdown code blocks if present
             if fixed_message.startswith("```"):
-                lines = fixed_message.split('\n')
-                fixed_message = '\n'.join(lines[1:-1]) if len(lines) > 2 else fixed_message
+                lines = fixed_message.split("\n")
+                fixed_message = (
+                    "\n".join(lines[1:-1]) if len(lines) > 2 else fixed_message
+                )
                 self.logger.debug("Removed markdown code blocks")
-            
+
             # String input is encoded as UTF-8 by the Docker execution helper.
             self.logger.debug(f"Before passing to Docker - type: {type(fixed_message)}")
             if isinstance(fixed_message, bytes):
-                fixed_message = fixed_message.decode('utf-8')
+                fixed_message = fixed_message.decode("utf-8")
                 self.logger.debug("Decoded bytes to string")
-            
+
             # Update commit message with buffered standard input.
             self.logger.debug("Running git commit --amend")
             result = self.patch_review.docker_manager.exec_command(
@@ -511,7 +455,7 @@ Provide ONLY the corrected commit message, nothing else."""
                 cwd=kernel_dir,
                 input=fixed_message,
             )
-            
+
             if result.exit_code == 0:
                 self.logger.info("Successfully fixed commit message")
                 return True
@@ -520,9 +464,10 @@ Provide ONLY the corrected commit message, nothing else."""
                     f"Failed to update commit message: {result.stderr_text()}"
                 )
                 return False
-                
+
         except Exception as e:
             import traceback
+
             self.logger.error(f"Failed to fix commit message with LLM: {e}")
             self.logger.error(f"Traceback: {traceback.format_exc()}")
             return False
@@ -530,28 +475,6 @@ Provide ONLY the corrected commit message, nothing else."""
     def run(self) -> str:
         """Run the AI checkpatch fixer with verification loop."""
         checkpatch_output = self.review_result
-
-        # Capture original commit message trailers up front so we can
-        # restore them after AI/script edits and before emitting the
-        # final patch. This avoids losing Signed-off-by, Co-authored-by,
-        # etc. even though the base AiFix._strip_trailers may strip them.
-        kernel_dir = str(self.patch_review.docker_manager.kernel_dir)
-        preserved_trailers: list[str] = []
-        try:
-            result = self.patch_review.docker_manager.exec_command(
-                ["git", "log", "-1", "--format=%B"],
-                cwd=kernel_dir,
-            )
-            if result.exit_code == 0:
-                preserved_trailers = self._extract_preserved_trailers(
-                    result.stdout_text()
-                )
-            else:
-                self.logger.warning(
-                    f"Failed to read original commit message for trailer capture: {result.stderr_text()}"
-                )
-        except Exception as e:
-            self.logger.warning(f"Error capturing original commit trailers: {e}")
 
         if not checkpatch_output or checkpatch_output.strip() == "No issues found.":
             self.logger.debug(
@@ -569,7 +492,7 @@ Provide ONLY the corrected commit message, nothing else."""
         # Stage 1: Apply script-based fixes
         self.logger.info("Stage 1: Applying script-based fixes...")
         script_fixes_applied = self._apply_script_fixes()
-        
+
         if script_fixes_applied:
             self.logger.info("Script-based fixes applied successfully")
             remaining_issues = checkpatch_output
@@ -586,56 +509,25 @@ Provide ONLY the corrected commit message, nothing else."""
             result.stdout_text() if result.exit_code == 0 else self.patch_review.diff
         )
 
-        # Stage 2: Use AI with verification loop and RAG context
-        self.logger.info("Stage 2: Using AI with verification loop and RAG context...")
-        
-        # Initialize RAG with context manager (if available)
-        rag_manager = None
-        if RAG_AVAILABLE and KernelDocRAG:
-            try:
-                # Use host-side repo working directory for documentation RAG,
-                # not the container kernel path.
-                host_repo_dir = str(self.patch_review.repo.working_dir)
-                rag_manager = KernelDocRAG(host_repo_dir, logger=self.logger)
-                rag_manager.__enter__()
-            except Exception as e:
-                self.logger.warning(f"Failed to initialize RAG system: {e}")
-                rag_manager = None
-        else:
-            self.logger.warning("RAG system not available (missing chromadb or litellm)")
-        
-        try:
-            # Extract issue types from checkpatch output
-            issue_types = self._extract_checkpatch_issue_types(remaining_issues)
-            
-            # Get relevant documentation context using RAG
-            rag_context = ""
-            if rag_manager and issue_types:
-                rag_context = rag_manager.get_checkpatch_guidelines(issue_types)
-            
-            formatted_prompt = self.CHECKPATCH_FIX_PROMPT_TEMPLATE.format(
-                commit_text=self.patch_review.commit.message,
-                diff=current_diff,
-                checkpatch_issues=remaining_issues,
-            )
-            
-            # Append RAG context to prompt
-            if rag_context:
-                formatted_prompt += f"\n\n{rag_context}"
+        # Stage 2: Inspect source/documentation, edit, and verify with checkpatch.
+        self.logger.info(
+            "Stage 2: Using AI with documentation navigation and verification..."
+        )
+        formatted_prompt = self.CHECKPATCH_FIX_PROMPT_TEMPLATE.format(
+            commit_text=self.patch_review.commit.message,
+            diff=current_diff,
+            checkpatch_issues=remaining_issues,
+        )
+        self.logger.debug(f"Formatted prompt for checkpatch fix:\n{formatted_prompt}")
 
-            self.logger.debug(f"Formatted prompt for checkpatch fix:\n{formatted_prompt}")
-
-            messages = [
-                {"role": "system", "content": self.get_checkpatch_fix_system_prompt()},
-                {"role": "user", "content": formatted_prompt},
-            ]
-            final_response = self.agent.run_agent_loop(
-                messages, allowed_tools=self.FIX_TOOLS
-            )
-            self.logger.debug(f"Checkpatch-fix agent final response: {final_response!r}")
-        finally:
-            if rag_manager:
-                rag_manager.__exit__(None, None, None)
+        messages = [
+            {"role": "system", "content": self.get_checkpatch_fix_system_prompt()},
+            {"role": "user", "content": formatted_prompt},
+        ]
+        final_response = self.agent.run_agent_loop(
+            messages, allowed_tools=self.FIX_TOOLS
+        )
+        self.logger.debug(f"Checkpatch-fix agent final response: {final_response!r}")
 
         try:
             patch_fix = self._generate_git_patch()
@@ -644,33 +536,3 @@ Provide ONLY the corrected commit message, nothing else."""
             return ""
 
         return patch_fix
-    
-    def _extract_checkpatch_issue_types(self, checkpatch_output: str) -> List[str]:
-        """
-        Extract issue types from checkpatch output.
-        
-        Args:
-            checkpatch_output: Checkpatch error/warning output
-            
-        Returns:
-            List of issue type strings
-        """
-        issue_types = []
-        
-        for line in checkpatch_output.split('\n'):
-            line_lower = line.lower()
-            if 'line' in line_lower and ('length' in line_lower or 'long' in line_lower):
-                issue_types.append('line length')
-            if 'spdx' in line_lower:
-                issue_types.append('SPDX license')
-            if 'whitespace' in line_lower or 'trailing' in line_lower:
-                issue_types.append('whitespace')
-            if 'brace' in line_lower:
-                issue_types.append('brace placement')
-            if 'macro' in line_lower:
-                issue_types.append('macro definition')
-            if 'signed-off-by' in line_lower:
-                issue_types.append('signed-off-by')
-        
-        # Return unique issue types
-        return list(set(issue_types))
