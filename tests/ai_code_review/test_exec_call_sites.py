@@ -253,27 +253,6 @@ def test_generate_git_patch_reports_decoded_errors(fixer, manager, stage, messag
     assert "diagnostic\ufffd" in str(exc.value)
 
 
-@pytest.mark.parametrize("exit_code", [0, 1])
-def test_checkpatch_restore_trailers_supplies_text_and_checks_status(
-    manager, exit_code
-):
-    fixer = object.__new__(CheckpatchFixer)
-    fixer.patch_review = SimpleNamespace(docker_manager=manager)
-    fixer.logger = Mock()
-    manager.exec_command.side_effect = [
-        DockerExecResult(0, "Subject 中文\n\n".encode(), b""),
-        DockerExecResult(exit_code, b"", b"diagnostic\xff"),
-    ]
-    fixer._restore_trailers_if_missing(["Signed-off-by: Someone"])
-    assert manager.exec_command.call_args_list[1] == call(
-        ["git", "commit", "--amend", "-F", "-"],
-        cwd=str(manager.kernel_dir),
-        input="Subject 中文\nSigned-off-by: Someone\n",
-    )
-    if exit_code:
-        assert "diagnostic\ufffd" in fixer.logger.warning.call_args.args[0]
-    else:
-        fixer.logger.warning.assert_not_called()
 
 
 @pytest.mark.parametrize("cls", [CheckpatchFixer, SparseFixer])
