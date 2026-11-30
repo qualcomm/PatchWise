@@ -2,7 +2,8 @@ version = 1
 revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -237,7 +238,8 @@ name = "annotated-doc"
 version = "0.0.7"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -364,7 +366,8 @@ name = "cachetools"
 version = "8.0.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -626,7 +629,8 @@ name = "docutils"
 version = "0.23"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/39/a4/5180d9afc57e8fca05601dd652bdff19604c218814037fe90ffc7625a50a/docutils-0.23.tar.gz", hash = "sha256:746f5060322511280a1e50eb76846ed6bf2342984b2ac04dc42caa1a8d78799e", size = 2303823, upload-time = "2026-05-27T17:41:06.934Z" }
@@ -672,7 +676,8 @@ name = "fastapi"
 version = "0.165.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -1241,7 +1246,8 @@ name = "jiter"
 version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -1393,14 +1399,16 @@ wheels = [
 
 [[package]]
 name = "litellm"
-version = "1.105.4"
+version = "1.110.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "anyio" },
+    { name = "async-timeout", marker = "python_full_version < '3.11'" },
     { name = "boto3" },
     { name = "certifi" },
     { name = "click" },
-    { name = "fastuuid" },
+    { name = "fastuuid", marker = "python_full_version < '3.15'" },
     { name = "filelock" },
     { name = "httpx", extra = ["http2"] },
     { name = "huggingface-hub" },
@@ -1416,16 +1424,17 @@ dependencies = [
     { name = "pyyaml" },
     { name = "tiktoken" },
     { name = "tokenizers" },
+    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/c6/aa9cef2cf560d4f72ebf8da9101ec46cf5bfef2a42cc6847ac21ac352dc8/litellm-1.105.4.tar.gz", hash = "sha256:fe1e8e1c5d359e59b7d438367129ab10e48304a1c63c8caa0c71a9f730028bba", size = 20197569, upload-time = "2026-10-24T08:44:58.883Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/31/f4/613cbb97aa1482653ccfad1f79ff18c0c3bec7180008193854023d179213/litellm-1.110.2.tar.gz", hash = "sha256:a483c8d3078c1bd27a9fe9c831ac2ce09d41b728a7ea6e9a3ce48db276edeef5", size = 25954106, upload-time = "2026-11-20T04:05:49.184Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/77/4f84fa49ffa178d4b21b284c6e4f77205e01ea7da5c4356ae9f237a0ce4e/litellm-1.105.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3d943d44a3b399b9b4fec814fb84b069a194bd50cd6431d6a76553d1ff022294", size = 38009576, upload-time = "2026-10-24T08:44:19.614Z" },
-    { url = "https://files.pythonhosted.org/packages/48/2b/77dda69d42eb4c79a5d609a9dec47860edb99bd0d53faf5513623795f9f8/litellm-1.105.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:29cfd6edf0df1d7a714fec57ff61579058ab5064109a8bc04422e82f69ab7a65", size = 36349473, upload-time = "2026-10-24T08:44:24.236Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/8b/b662a543c1b9b2d748524cd1a4a1c5e7669b315f84efec526b8b5b4c4ecf/litellm-1.105.4-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:9b209cdce5e8ced9178eea67b27690e880c2162c9b5667ab0f58c481fa6f3791", size = 37705590, upload-time = "2026-10-24T08:44:31.347Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/38/14fd78b090c2248d8c8bfe6c0b84d3bd861ec59e3f76da962f8772aad686/litellm-1.105.4-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:7b1ff6d32a8489c2439073f220871d42c736843933691b2e3b1c84ec0e3864cc", size = 38638154, upload-time = "2026-10-24T08:44:37.013Z" },
-    { url = "https://files.pythonhosted.org/packages/0c/34/604e16d97d31b4633d1cadf4cd402eb63511b813a42e37545b79debe093d/litellm-1.105.4-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:247d363dcb48d153a2b58e5e11a56eece97038b59ff686712760758b3f7b47af", size = 37779384, upload-time = "2026-10-24T08:44:42.767Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/aa/94bf1836c6ad1d1b272c7d8c94a22537373d838024516e973051d46d7973/litellm-1.105.4-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:d84d045daee59dabde752c2c7c770c3f6ceaf210bf6b2274957ea05a0bd45aff", size = 38819885, upload-time = "2026-10-24T08:44:48.992Z" },
-    { url = "https://files.pythonhosted.org/packages/d9/cb/19aff6f2ce4e97d6a68564cc80f3dbb7d51afd32fbe564033481755c5d3a/litellm-1.105.4-cp310-abi3-win_amd64.whl", hash = "sha256:4c6e53bb678e48dbbe3bdad9a03c9136c189fcf28099ba8223b2ac5a1ba4279b", size = 39708843, upload-time = "2026-10-24T08:44:54.518Z" },
+    { url = "https://files.pythonhosted.org/packages/07/38/01927037d254660c4b8962a69f2defd13b3dfa6806477a5c56965300dc16/litellm-1.110.2-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:b219de9b88c483fe40ebe0ec580a1cd3ada8417e5b18118fb0af59f0fd4071b0", size = 43308025, upload-time = "2026-11-20T04:05:22.369Z" },
+    { url = "https://files.pythonhosted.org/packages/90/44/a7e7fb165af1ab8713dd47c5f56dc0db2c25a29f0e838ccd8dc12f985dc1/litellm-1.110.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a002de994ff50f9b72443e8a78b0731783f8bb14898dc6b473acba89128eb769", size = 42465352, upload-time = "2026-11-20T04:05:26.416Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/29/0cf887d925dae801ee42cd06319d454dadd409bb1744f3b1c5fa2ddd05d0/litellm-1.110.2-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:4e877371f0bb90623f112731c55a2d71acc3fbccbc57bfc7ef9346bd1af0f214", size = 43059564, upload-time = "2026-11-20T04:05:30.458Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/51/825f430f07bf864ade5f58462816437bbfaa22c229f5bb474073352bffc4/litellm-1.110.2-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:9d94d1c7d524b6fd10c14f9c8c6c4f0ac31705f9964ac59dcfd8337c046d8917", size = 43842416, upload-time = "2026-11-20T04:05:34.365Z" },
+    { url = "https://files.pythonhosted.org/packages/73/b1/fd1d5e306de1ac528a9344a38d528dab9e13f7c96c3f197acbcfb5375567/litellm-1.110.2-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:4a60695eb840bcb040f09ff2c67581f7b4bd0386cf568c282b532924225719cf", size = 43172399, upload-time = "2026-11-20T04:05:38.138Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/77/c815b917e038eaa723f164360cccb3c4cc597bc9867b123057ac3a6ae9bb/litellm-1.110.2-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:507fe440514f4234434b3e4cc60952b5253058c8f0c20afaa462f583260a9a24", size = 44121927, upload-time = "2026-11-20T04:05:42.018Z" },
+    { url = "https://files.pythonhosted.org/packages/69/2b/f3e05ed9014c3f6fb54b3a9d338401eac8407b8e156e6395a0c6b5c2f725/litellm-1.110.2-cp310-abi3-win_amd64.whl", hash = "sha256:7db952ab951f6fd59d7b88706f0a5794d2d3b4fde7a47f0bdc7e1effd4d61502", size = 45273032, upload-time = "2026-11-20T04:05:45.873Z" },
 ]
 
 [[package]]
@@ -1781,7 +1790,8 @@ name = "multidict"
 version = "7.2.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -2028,7 +2038,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.110" },
     { name = "gitpython", specifier = ">=3.1.44" },
     { name = "imapclient", specifier = ">=3.0.0" },
-    { name = "litellm", specifier = "==1.105.4" },
+    { name = "litellm", specifier = "==1.110.2" },
     { name = "platformdirs", specifier = ">=4.3.8" },
     { name = "ply", specifier = ">=3.11" },
     { name = "pygments", specifier = ">=2.19.0" },
@@ -2071,7 +2081,8 @@ name = "platformdirs"
 version = "4.14.9"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -2431,7 +2442,8 @@ name = "pydantic-settings"
 version = "2.16.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -2622,7 +2634,8 @@ name = "redis"
 version = "8.2.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -2795,7 +2808,8 @@ name = "regex"
 version = "2026.11.25"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -3096,7 +3110,8 @@ name = "rpds-py"
 version = "2026.9.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -3378,7 +3393,8 @@ name = "sphinx"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
@@ -3480,7 +3496,8 @@ name = "starlette"
 version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -3737,7 +3754,8 @@ name = "tree-sitter"
 version = "0.27.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
@@ -3854,7 +3872,8 @@ name = "uvicorn"
 version = "0.55.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14'",
+    "python_full_version >= '3.15'",
+    "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version == '3.11.*'",
