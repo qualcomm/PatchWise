@@ -19,6 +19,8 @@ git_committer:
 ai:
     model: "openai/responses/Pro"
     provider: "https://api.openai.com/v1"
+    # Additional HTTP headers passed to the configured AI provider.
+    extra_headers: {}
     # API key for the AI model API. Leave empty to fall back to the provider's
     # usual environment variable (e.g. OPENAI_API_KEY). Override in
     # ~/.config/patchwise_config.yaml.

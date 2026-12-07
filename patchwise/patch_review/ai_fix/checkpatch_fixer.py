@@ -412,10 +412,8 @@ Provide ONLY the corrected commit message, nothing else."""
 
         try:
             # Use the agent's LLM to generate fixed commit message
-            import litellm
-
             self.logger.debug(f"Calling LLM with prompt length: {len(prompt)}")
-            response = litellm.completion(
+            response = self.agent.completion_with_retry(
                 model=self.agent.model,
                 messages=[
                     {
