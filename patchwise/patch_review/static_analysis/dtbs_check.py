@@ -64,6 +64,7 @@ class DtbsCheck(StaticAnalysis):
                     f"O={self.docker_manager.build_dir}",
                     f"ARCH={arch}",
                     "LLVM=1",
+                    f"DT_CHECKER_FLAGS=-m --cache-dir {self.docker_manager.build_dir / 'dt-validate-cache'}",
                     "dtbs_check",
                 ]
                 + cfg_opts,
