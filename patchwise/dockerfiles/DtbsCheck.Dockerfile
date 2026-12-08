@@ -27,7 +27,7 @@ RUN pip install --no-cache-dir \
     "jsonschema>=4.18" \
     rfc3987 \
     pyyaml \
-    && pip install --no-cache-dir --no-deps dtschema
+    && pip install --no-cache-dir --no-deps "dtschema>=2026.9"
 
 # Verify installation
 RUN dt-doc-validate --help && \

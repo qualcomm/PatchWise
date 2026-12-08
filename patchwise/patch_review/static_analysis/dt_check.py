@@ -57,7 +57,7 @@ class DtCheck(StaticAnalysis):
                 f"O={self.docker_manager.build_dir}",
                 "ARCH=arm",
                 "LLVM=1",
-                "DT_CHECKER_FLAGS=-m",
+                f"DT_CHECKER_FLAGS=-m --cache-dir {self.docker_manager.build_dir / 'dt-validate-cache'}",
                 "dt_binding_check",
             ],
             cwd=str(self.docker_manager.build_dir),

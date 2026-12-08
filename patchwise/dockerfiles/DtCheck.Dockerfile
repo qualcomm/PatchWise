@@ -19,7 +19,7 @@ RUN pip3 install --no-cache-dir \
     "ruamel.yaml>0.15.69" \
     "jsonschema>=4.18" \
     rfc3987 \
-    && pip3 install --no-cache-dir --no-deps dtschema
+    && pip3 install --no-cache-dir --no-deps "dtschema>=2026.9"
 
 RUN pip3 install yamllint
 
