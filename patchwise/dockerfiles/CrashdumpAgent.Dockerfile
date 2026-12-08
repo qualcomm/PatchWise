@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN pip3 install "pathspec>=0.12" pyelftools
 
-# Scratch space for the agent
-RUN mkdir /work && chown patchwise:patchwise /work
+# Scratch space for the agent, writable whichever host uid patchwise takes on
+RUN mkdir -m 1777 /work
 
 USER patchwise
