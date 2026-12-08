@@ -7,6 +7,7 @@ FROM debian:trixie-slim
 # Install essential build tools and dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    ccache \
     git \
     libssl-dev \
     libelf-dev \
@@ -55,5 +56,9 @@ RUN mkdir /home/patchwise/build && chown -R patchwise:patchwise /home/patchwise/
 # Set up Python virtual environment
 RUN python3 -m venv /home/patchwise/.venv
 ENV PATH="/home/patchwise/.venv/bin:$PATH"
+ENV PATH="/usr/lib/ccache:$PATH"
+ENV CCACHE_DIR="/home/patchwise/build/.ccache" \
+    CCACHE_MAXSIZE="40G" \
+    CCACHE_COMPILERCHECK="content"
 
 USER patchwise
