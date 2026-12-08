@@ -28,6 +28,9 @@ from patchwise.patch_review.patch_review import PatchReview
 #   "warning: python package 'yamllint' not installed, skipping" (no .yaml/.dtb/.dtbo:)
 _DT_RECORD_ANCHOR_RE = re.compile(r"^\S.*\.(?:yaml|dtb|dtbo):")
 
+# Drop dt-validate cache entries that no run has read for this many days.
+_DT_VALIDATE_CACHE_MAX_IDLE_DAYS = 30
+
 
 class StaticAnalysis(PatchReview):
     """
@@ -87,6 +90,40 @@ class StaticAnalysis(PatchReview):
             r for r in self.group_records(current_path.read_text()) if r not in baseline
         ]
         return "\n".join(new)
+
+    @property
+    def dt_validate_cache_dir(self) -> Path:
+        """The dt-validate cache, shared on the build volume."""
+        return self.docker_manager.build_dir / "dt-validate-cache"
+
+    def dt_checker_flags(self) -> str:
+        """Return DT_CHECKER_FLAGS that use the shared dt-validate cache."""
+        return f"-m --cache-dir {self.dt_validate_cache_dir}"
+
+    def prune_dt_validate_cache(self) -> None:
+        """
+        Remove dt-validate cache entries that haven't been read recently.
+
+        dt-validate never evicts entries, and every binding change makes all
+        of them unreachable. On relatime or strictatime mounts a read refreshes
+        atime, so entries still in use are kept; on noatime mounts this prunes
+        by creation age.
+        """
+        result = self.docker_manager.exec_command(
+            [
+                "find",
+                str(self.dt_validate_cache_dir),
+                "-type",
+                "f",
+                "-atime",
+                f"+{_DT_VALIDATE_CACHE_MAX_IDLE_DAYS}",
+                "-delete",
+            ]
+        )
+        if result.exit_code != 0:
+            self.logger.debug(
+                f"Skipped dt-validate cache pruning: {result.stderr_text()}"
+            )
 
     def clean_tree(self, arch: str = "arm"):
         self.logger.debug("Cleaning kernel tree")

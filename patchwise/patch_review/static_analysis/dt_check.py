@@ -46,6 +46,7 @@ class DtCheck(StaticAnalysis):
 
     def __make_dt_binding_check(self) -> str:
         self.logger.debug("Making dt_binding_check")
+        self.prune_dt_validate_cache()
         kernel_dir = self.docker_manager.sandbox_path / "kernel"
         output = self.docker_manager.run_cmd_with_timer(
             [
@@ -57,7 +58,7 @@ class DtCheck(StaticAnalysis):
                 f"O={self.docker_manager.build_dir}",
                 "ARCH=arm",
                 "LLVM=1",
-                f"DT_CHECKER_FLAGS=-m --cache-dir {self.docker_manager.build_dir / 'dt-validate-cache'}",
+                f"DT_CHECKER_FLAGS={self.dt_checker_flags()}",
                 "dt_binding_check",
             ],
             cwd=str(self.docker_manager.build_dir),
