@@ -87,6 +87,7 @@ class Agent:
     api_base: str = DEFAULT_API_BASE
     api_key: Optional[str] = None
     reasoning_effort: Optional[str] = None
+    extra_headers: Optional[dict[str, str]] = None
 
     @classmethod
     def get_logger(cls) -> logging.Logger:
@@ -164,6 +165,10 @@ class Agent:
         kwargs.setdefault("model", Agent.model)
         kwargs.setdefault("api_base", Agent.api_base)
         kwargs.setdefault("api_key", Agent.api_key)
+        configured_headers = Agent.extra_headers or {}
+        request_headers = kwargs.get("extra_headers") or {}
+        if configured_headers or request_headers:
+            kwargs["extra_headers"] = {**configured_headers, **request_headers}
         if Agent.reasoning_effort:
             kwargs.setdefault("reasoning_effort", Agent.reasoning_effort)
             allowed = kwargs.setdefault("allowed_openai_params", [])

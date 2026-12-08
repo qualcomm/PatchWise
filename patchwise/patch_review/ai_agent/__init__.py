@@ -45,3 +45,4 @@ def apply_ai_args(args: argparse.Namespace, config: Dict) -> None:
     Agent.api_base = args.provider
     Agent.reasoning_effort = args.reasoning_effort or None
     Agent.api_key = config.get("ai", {}).get("api_key") or None
+    Agent.extra_headers = config.get("ai", {}).get("extra_headers") or None
