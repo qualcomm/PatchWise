@@ -170,6 +170,7 @@ class AiReview(PatchReview):
                 p,
                 width=75,
                 break_long_words=False,  # to preserve links
+                break_on_hyphens=False,  # to preserve paths
             )
 
         wrapped_blocks = [
