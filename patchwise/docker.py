@@ -601,6 +601,8 @@ class DockerManager:
         client = docker.from_env()
         logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
         name = f"patchwise-init-{current_commit_sha[:8]}-{os.getpid()}"
+        ccache_dir = cls.build_dir / ".ccache"
+
         try:
             try:
                 client.containers.get(name).remove(force=True)
@@ -615,12 +617,8 @@ class DockerManager:
                 volumes=cls._mount(cls._build_volume_name, f"{cls.build_dir}:rw"),
             )
             result = container.exec_run(
-                [
-                    "sh",
-                    "-lc",
-                    f"set -e; mkdir -p {cls.build_dir}; chown -R patchwise:patchwise {cls.build_dir}; chmod -R 755 {cls.build_dir}",
-                ],
-                user="root",
+                ["mkdir", "-p", str(ccache_dir)],
+                user="patchwise",
                 demux=True,
             )
             if result.exit_code:
