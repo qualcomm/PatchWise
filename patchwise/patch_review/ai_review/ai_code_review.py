@@ -335,7 +335,8 @@ every behaviour the issue relies on.
 The Kernel Technical Patterns above catalog common kernel defect classes.
 
 Report every issue you can ground in the code by calling `record_finding(location,
-finding)` as you confirm it. Record findings as you go rather than saving them all
+finding)` as you confirm it. Where a fix is clear, include it in the finding
+as a short code snippet. Record findings as you go rather than saving them all
 for a final message — a recorded finding is preserved even if the review is cut
 short, and lets you move on without carrying it. Recording a finding does not
 end the review; continue until you have reviewed everything the patch affects.
