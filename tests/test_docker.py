@@ -17,6 +17,8 @@ from patchwise import PACKAGE_PATH
 from patchwise.docker import (
     DockerExecResult,
     DockerManager,
+    RepoOwner,
+    _can_adopt_repo_owner,
     _docker_client,
     check_docker_available,
 )
@@ -30,6 +32,12 @@ def _overlay_manager(external_git_dir=None):
     manager.repo_path = Path("/repo")
     manager._external_git_dir = external_git_dir
     return manager
+
+
+def _mock_docker_client(*security_options):
+    client = Mock()
+    client.info.return_value = {"SecurityOptions": list(security_options)}
+    return client
 
 
 @pytest.mark.parametrize(
@@ -77,6 +85,7 @@ def test_mount_preserves_destination_mode(target, expected):
 def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(target):
     manager = object.__new__(DockerManager)
     manager._repo_managed = False
+    manager._adopted_owner = RepoOwner(uid=4000, gid=200)
     manager._start_container = Mock()
     manager._fix_build_directory_permissions = Mock()
 
@@ -84,7 +93,10 @@ def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(t
 
     manager._start_container.assert_called_once_with(
         {
-            manager._build_volume_name: {"bind": str(manager.build_dir), "mode": "rw"},
+            "patchwise-shared-build-4000": {
+                "bind": str(manager.build_dir),
+                "mode": "rw",
+            },
             "host": {
                 "bind": "/input",
                 "mode": "rw" if target.endswith(":rw") else "ro",
@@ -94,20 +106,41 @@ def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(t
     )
 
 
+def test_start_container_uses_default_build_volume_when_owner_not_adopted():
+    manager = object.__new__(DockerManager)
+    manager._repo_managed = False
+    manager._adopted_owner = None
+    manager._start_container = Mock()
+    manager._fix_build_directory_permissions = Mock()
+
+    manager.start_container()
+
+    manager._start_container.assert_called_once_with(
+        {
+            "patchwise-shared-build": {
+                "bind": str(manager.build_dir),
+                "mode": "rw",
+            },
+        },
+        reset_tree=True,
+    )
+
+
 def test_shared_build_initialization_mount_is_writable_and_name_includes_pid(
-    monkeypatch,
+    monkeypatch, tmp_path
 ):
-    client = Mock()
-    client.containers.run.return_value.exec_run.return_value.exit_code = 0
+    client = _mock_docker_client()
+    container = client.containers.run.return_value
+    container.exec_run.return_value.exit_code = 0
     monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
     monkeypatch.setattr("patchwise.docker.os.getpid", lambda: 123)
     monkeypatch.setattr(DockerManager, "build_volume_initialized", False)
-    monkeypatch.setattr(DockerManager, "create_shared_build_volume", Mock())
+    monkeypatch.setattr(RepoOwner, "of", lambda _path: RepoOwner(uid=4000, gid=200))
 
-    DockerManager.initialize_shared_build_volume(None, "abcdef012345")
+    DockerManager.initialize_shared_build_volume(tmp_path, "abcdef012345")
 
     assert client.containers.run.call_args.kwargs["volumes"] == {
-        DockerManager._build_volume_name: {
+        "patchwise-shared-build-4000": {
             "bind": str(DockerManager.build_dir),
             "mode": "rw",
         }
@@ -115,6 +148,48 @@ def test_shared_build_initialization_mount_is_writable_and_name_includes_pid(
     assert (
         client.containers.run.call_args.kwargs["name"] == "patchwise-init-abcdef01-123"
     )
+    exec_calls = container.exec_run.call_args_list
+    assert len(exec_calls) == 3
+    assert exec_calls[0].kwargs["user"] == "root"
+    assert exec_calls[0].kwargs["environment"] == {
+        "OWNER_UID": "4000",
+        "OWNER_GID": "200",
+    }
+    assert exec_calls[1].args == (
+        ["chown", "patchwise:patchwise", str(DockerManager.build_dir)],
+    )
+    assert exec_calls[1].kwargs["user"] == "root"
+    assert exec_calls[2].args == (
+        ["mkdir", "-p", str(DockerManager.build_dir / ".ccache")],
+    )
+    assert exec_calls[2].kwargs["user"] == "patchwise"
+
+
+def test_shared_build_initialization_uses_default_volume_without_adoption_when_disallowed(
+    monkeypatch, tmp_path
+):
+    client = _mock_docker_client("name=rootless")
+    container = client.containers.run.return_value
+    container.exec_run.return_value.exit_code = 0
+    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
+    monkeypatch.setattr(DockerManager, "build_volume_initialized", False)
+    monkeypatch.setattr(RepoOwner, "of", lambda _path: RepoOwner(uid=4000, gid=200))
+
+    DockerManager.initialize_shared_build_volume(tmp_path, "abcdef012345")
+
+    assert client.containers.run.call_args.kwargs["volumes"] == {
+        "patchwise-shared-build": {
+            "bind": str(DockerManager.build_dir),
+            "mode": "rw",
+        }
+    }
+    assert [
+        (entry.args[0], entry.kwargs["user"])
+        for entry in container.exec_run.call_args_list
+    ] == [
+        (["chown", "patchwise:patchwise", str(DockerManager.build_dir)], "root"),
+        (["mkdir", "-p", str(DockerManager.build_dir / ".ccache")], "patchwise"),
+    ]
 
 
 def test_exec_demuxes_interleaved_socket_frames_and_writes_stdin():
@@ -541,6 +616,7 @@ def test_start_container_preserves_preparation_error_when_cleanup_fails(error):
 def test_start_container_cleans_resources_after_permission_failure():
     manager = object.__new__(DockerManager)
     manager._repo_managed = False
+    manager._adopted_owner = RepoOwner(uid=4000, gid=200)
     manager._start_container = Mock()
     manager._fix_build_directory_permissions = Mock(
         side_effect=RuntimeError("chown failed")
@@ -565,3 +641,124 @@ def test_stop_container_invalidates_cached_object():
     container.stop.assert_called_once()
     container.remove.assert_called_once()
     assert manager._container_object is None
+
+
+def test_repo_owner_is_adopted_on_plain_docker():
+    owner = RepoOwner(uid=4000, gid=200)
+
+    assert _can_adopt_repo_owner(
+        _mock_docker_client("name=seccomp,profile=builtin"), owner
+    )
+
+
+@pytest.mark.parametrize(("uid", "gid"), [(0, 200), (4000, 0)])
+def test_root_ids_are_never_adopted(uid, gid):
+    owner = RepoOwner(uid=uid, gid=gid)
+
+    assert not _can_adopt_repo_owner(_mock_docker_client(), owner)
+
+
+@pytest.mark.parametrize("option", ["name=rootless", "name=userns"])
+def test_repo_owner_is_not_adopted_on_remapped_docker(option):
+    owner = RepoOwner(uid=4000, gid=200)
+
+    assert not _can_adopt_repo_owner(_mock_docker_client(option), owner)
+
+
+def _prepare_manager(*, adopted_owner, external_git_dir=None):
+    manager = _overlay_manager(external_git_dir=external_git_dir)
+    manager.commit_sha = "deadbeef"
+    manager.git_subdir = ""
+    manager._adopted_owner = adopted_owner
+    container = Mock()
+    container.exec_run.return_value.exit_code = 0
+    manager._container = Mock(return_value=container)
+    return manager, container
+
+
+def test_prepare_kernel_tree_adopts_owner_and_resets_as_patchwise():
+    manager, container = _prepare_manager(
+        adopted_owner=RepoOwner(uid=4000, gid=200),
+        external_git_dir=Path("/main/.git"),
+    )
+
+    manager._prepare_kernel_tree(reset_tree=True)
+
+    exec_calls = container.exec_run.call_args_list
+    assert len(exec_calls) == 5
+    assert exec_calls[0].args == (
+        ["git", "config", "--system", "--add", "safe.directory", "*"],
+    )
+    assert exec_calls[0].kwargs["user"] == "root"
+    assert exec_calls[1].kwargs["user"] == "root"
+    assert exec_calls[1].kwargs["environment"] == {
+        "OWNER_UID": "4000",
+        "OWNER_GID": "200",
+    }
+    assert exec_calls[2].args == (
+        ["chown", "patchwise:patchwise", str(manager.kernel_dir), "/main/.git"],
+    )
+    assert exec_calls[2].kwargs["user"] == "root"
+    assert exec_calls[3].args == (["git", "reset", "--hard", "deadbeef"],)
+    assert exec_calls[3].kwargs["user"] == "patchwise"
+    assert exec_calls[3].kwargs["workdir"] == str(manager.kernel_dir)
+    assert exec_calls[4].args == (["git", "clean", "-fdx"],)
+    assert exec_calls[4].kwargs["user"] == "patchwise"
+    assert exec_calls[4].kwargs["workdir"] == str(manager.kernel_dir)
+
+
+def test_prepare_kernel_tree_adopts_owner_without_reset_when_reset_disabled():
+    manager, container = _prepare_manager(adopted_owner=RepoOwner(uid=4000, gid=200))
+
+    manager._prepare_kernel_tree(reset_tree=False)
+
+    exec_calls = container.exec_run.call_args_list
+    assert len(exec_calls) == 3
+    assert exec_calls[1].kwargs["environment"] == {
+        "OWNER_UID": "4000",
+        "OWNER_GID": "200",
+    }
+    assert exec_calls[2].args == (
+        ["chown", "patchwise:patchwise", str(manager.kernel_dir)],
+    )
+
+
+def test_prepare_kernel_tree_falls_back_to_root_reset_and_chown_when_unadopted():
+    manager, container = _prepare_manager(
+        adopted_owner=None,
+        external_git_dir=Path("/main/.git"),
+    )
+
+    manager._prepare_kernel_tree(reset_tree=True)
+
+    assert [
+        (entry.args[0], entry.kwargs["user"])
+        for entry in container.exec_run.call_args_list
+    ] == [
+        (["git", "config", "--system", "--add", "safe.directory", "*"], "root"),
+        (["git", "reset", "--hard", "deadbeef"], "root"),
+        (["git", "clean", "-fdx"], "root"),
+        (
+            [
+                "chown",
+                "-R",
+                "patchwise:patchwise",
+                str(manager.kernel_dir),
+                "/main/.git",
+            ],
+            "root",
+        ),
+    ]
+
+
+def test_prepare_kernel_tree_skips_adoption_and_reset_when_unadopted_and_reset_disabled():
+    manager, container = _prepare_manager(adopted_owner=None)
+
+    manager._prepare_kernel_tree(reset_tree=False)
+
+    assert [
+        (entry.args[0], entry.kwargs["user"])
+        for entry in container.exec_run.call_args_list
+    ] == [
+        (["git", "config", "--system", "--add", "safe.directory", "*"], "root"),
+    ]

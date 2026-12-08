@@ -94,6 +94,75 @@ def _docker_client() -> docker.DockerClient:
     return docker.from_env(timeout=_DOCKER_TIMEOUT)
 
 
+def _run_checked(
+    container: Container,
+    command: list[str],
+    *,
+    user: str,
+    workdir: Optional[str] = None,
+    environment: Optional[dict[str, str]] = None,
+) -> None:
+    """Run a setup command in the container and raise if it fails."""
+    result = container.exec_run(
+        command, user=user, workdir=workdir, environment=environment, demux=True
+    )
+    if result.exit_code:
+        stdout, stderr = result.output or (b"", b"")
+        stdout, stderr = stdout or b"", stderr or b""
+        raise RuntimeError(
+            f"Container command failed ({result.exit_code}): {(stdout + stderr).decode(errors='replace')}"
+        )
+
+
+@dataclass(frozen=True)
+class RepoOwner:
+    """The owner of the reviewed tree, whose ids the patchwise user takes on."""
+
+    uid: int
+    gid: int
+
+    @classmethod
+    def of(cls, repo_path: Path) -> "RepoOwner":
+        status = repo_path.stat()
+        return cls(uid=status.st_uid, gid=status.st_gid)
+
+
+def _can_adopt_repo_owner(client: docker.DockerClient, owner: RepoOwner) -> bool:
+    """Return whether the container's patchwise user may take on owner's ids."""
+    # The AI must never run with root's uid or primary gid.
+    if owner.uid == 0 or owner.gid == 0:
+        return False
+    # Host uids map to different container uids under rootless or userns-remap.
+    # Entries look like "name=seccomp,profile=builtin".
+    security_options = client.info().get("SecurityOptions") or []
+    names = {option.split(",")[0] for option in security_options}
+    return not names & {"name=rootless", "name=userns"}
+
+
+# Gives the image's patchwise user the owner's uid and gid, and hands it its
+# (0700) home directory. `usermod -u` is avoided because it re-owns every
+# file under the home directory, and the kernel tree is mounted there; only
+# the directory itself is re-owned.
+_ADOPT_REPO_OWNER_SCRIPT = """
+set -e
+groupmod --non-unique --gid "$OWNER_GID" patchwise
+sed -i "s/^patchwise:x:[0-9]*:[0-9]*:/patchwise:x:$OWNER_UID:$OWNER_GID:/" /etc/passwd
+chown patchwise:patchwise ~patchwise
+"""
+
+
+def _adopt_repo_owner(container: Container, owner: RepoOwner) -> None:
+    """Give the container's patchwise user the repo owner's uid and gid."""
+    # Later execs as "patchwise" resolve through /etc/passwd and pick up the
+    # updated ids.
+    _run_checked(
+        container,
+        ["sh", "-c", _ADOPT_REPO_OWNER_SCRIPT],
+        user="root",
+        environment={"OWNER_UID": str(owner.uid), "OWNER_GID": str(owner.gid)},
+    )
+
+
 @dataclass(frozen=True)
 class DockerExecResult:
     """Buffered SDK output, kept as bytes so decoding never loses the originals."""
@@ -111,7 +180,6 @@ class DockerExecResult:
 
 class DockerManager:
     build_volume_initialized = False
-    _build_volume_name = "patchwise-shared-build"
     sandbox_path = Path("/home") / PACKAGE_NAME
     build_dir = sandbox_path / "build"
     kernel_dir = sandbox_path / "kernel"
@@ -145,6 +213,10 @@ class DockerManager:
         self.client = _docker_client()
         require_workspace_root(str(self.repo_path))
         self._repo_managed = is_repo_managed(str(self.repo_path))
+        owner = RepoOwner.of(self.repo_path)
+        self._adopted_owner = (
+            owner if _can_adopt_repo_owner(self.client, owner) else None
+        )
         self._external_git_dir = self._find_external_git_dir()
 
     def _find_external_git_dir(self) -> Optional[Path]:
@@ -168,6 +240,14 @@ class DockerManager:
 
     def _overlay_volume_name(self, kind: str) -> str:
         return f"patchwise-{kind}-{self.container_name}"
+
+    @staticmethod
+    def _build_volume_name(adopted_owner: Optional[RepoOwner]) -> str:
+        # Build output and the ccache belong to the container's patchwise user,
+        # so each adopted uid gets a build volume of its own.
+        if adopted_owner is None:
+            return "patchwise-shared-build"
+        return f"patchwise-shared-build-{adopted_owner.uid}"
 
     @property
     def _overlays(self) -> list[tuple[str, Path, str]]:
@@ -365,7 +445,9 @@ class DockerManager:
         docker_mounts: dict[str, dict[str, str]] = {}
         if mount_shared_build:
             docker_mounts.update(
-                self._mount(self._build_volume_name, f"{self.build_dir}:rw")
+                self._mount(
+                    self._build_volume_name(self._adopted_owner), f"{self.build_dir}:rw"
+                )
             )
         for host, destination in (mounts or {}).items():
             docker_mounts.update(self._mount(str(host), destination))
@@ -605,26 +687,22 @@ class DockerManager:
             self._cleanup_overlays()
 
     @classmethod
-    def create_shared_build_volume(cls) -> None:
-        client = _docker_client()
-        logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
-        try:
-            client.volumes.get(cls._build_volume_name)
-            logger.debug("Volume %s already exists.", cls._build_volume_name)
-        except NotFound:
-            client.volumes.create(cls._build_volume_name)
-            logger.debug("Volume %s created successfully.", cls._build_volume_name)
-
-    @classmethod
     def initialize_shared_build_volume(
         cls, repo_path: Path, current_commit_sha: str
     ) -> None:
-        del repo_path
         if cls.build_volume_initialized:
             return
-        cls.create_shared_build_volume()
         client = _docker_client()
         logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
+        owner = RepoOwner.of(repo_path)
+        adopted = owner if _can_adopt_repo_owner(client, owner) else None
+        volume = cls._build_volume_name(adopted)
+        try:
+            client.volumes.get(volume)
+            logger.debug("Volume %s already exists.", volume)
+        except NotFound:
+            client.volumes.create(volume)
+            logger.debug("Volume %s created successfully.", volume)
         name = f"patchwise-init-{current_commit_sha[:8]}-{os.getpid()}"
         ccache_dir = cls.build_dir / ".ccache"
 
@@ -639,17 +717,18 @@ class DockerManager:
                 detach=True,
                 name=name,
                 network_mode=cls._network_mode,
-                volumes=cls._mount(cls._build_volume_name, f"{cls.build_dir}:rw"),
+                volumes=cls._mount(volume, f"{cls.build_dir}:rw"),
             )
-            result = container.exec_run(
-                ["mkdir", "-p", str(ccache_dir)],
-                user="patchwise",
-                demux=True,
+            if adopted is not None:
+                _adopt_repo_owner(container, adopted)
+            # A new volume starts with the image's build directory, which is
+            # owned by the image's patchwise uid.
+            _run_checked(
+                container,
+                ["chown", "patchwise:patchwise", str(cls.build_dir)],
+                user="root",
             )
-            if result.exit_code:
-                raise RuntimeError(
-                    f"Failed to initialize shared build volume: {result.output}"
-                )
+            _run_checked(container, ["mkdir", "-p", str(ccache_dir)], user="patchwise")
             cls.build_volume_initialized = True
         finally:
             try:
@@ -716,32 +795,45 @@ class DockerManager:
             time.sleep(1)
 
     def _run_root(self, command: list[str], *, workdir: Optional[str] = None) -> None:
-        result = self._container().exec_run(
-            command, user="root", workdir=workdir, demux=True
-        )
-        if result.exit_code:
-            stdout, stderr = result.output or (b"", b"")
-            stdout, stderr = stdout or b"", stderr or b""
-            raise RuntimeError(
-                f"Container command failed ({result.exit_code}): {(stdout + stderr).decode(errors='replace')}"
+        _run_checked(self._container(), command, user="root", workdir=workdir)
+
+    def _become_repo_owner(self, owner: RepoOwner) -> None:
+        """Let patchwise read and write the tree as its owner can."""
+        _adopt_repo_owner(self._container(), owner)
+        # Each overlay root takes its owner from the upper directory that root
+        # created, not from the host tree. Re-own just those directories.
+        overlay_roots = [target for _, _, target in self._overlays]
+        self._run_root(["chown", "patchwise:patchwise", *overlay_roots])
+
+    def _reset_kernel_tree(self, *, user: str) -> None:
+        for command in (
+            ["git", "reset", "--hard", self.commit_sha],
+            ["git", "clean", "-fdx"],
+        ):
+            _run_checked(
+                self._container(), command, user=user, workdir=self._git_workdir
             )
+
+    def _give_git_tree_to_patchwise(self) -> None:
+        """Re-own the whole git tree. Slow: overlayfs copies up every inode."""
+        owned = [self._git_workdir]
+        if self._external_git_dir:
+            owned.append(str(self._external_git_dir))
+        self._run_root(["chown", "-R", "patchwise:patchwise", *owned])
 
     def _prepare_kernel_tree(self, *, reset_tree: bool = True) -> None:
         # Trust repositories mounted from the host, whose ownership differs from
         # the container's users.
         self._run_root(["git", "config", "--system", "--add", "safe.directory", "*"])
-        if not reset_tree:
-            return
-        self._run_root(
-            ["git", "reset", "--hard", self.commit_sha], workdir=self._git_workdir
-        )
-        self._run_root(["git", "clean", "-fdx"], workdir=self._git_workdir)
-        # Give the agent ownership of the git tree after root performed the reset.
-        # TODO: Does resetting outside the container in --mail mode avoid this?
-        owned = [self._git_workdir]
-        if self._external_git_dir:
-            owned.append(str(self._external_git_dir))
-        self._run_root(["chown", "-R", "patchwise:patchwise", *owned])
+        if self._adopted_owner is not None:
+            self._become_repo_owner(self._adopted_owner)
+            if reset_tree:
+                self._reset_kernel_tree(user="patchwise")
+        elif reset_tree:
+            # patchwise keeps the image's uid, which can't write the host's
+            # files, so root resets the tree and then hands it over.
+            self._reset_kernel_tree(user="root")
+            self._give_git_tree_to_patchwise()
 
     def _configure_git_identity(self) -> None:
         for key, value in (
