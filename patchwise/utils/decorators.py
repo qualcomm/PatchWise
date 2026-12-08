@@ -58,6 +58,7 @@ def retry(
     max_retries: int,
     exceptions: Tuple[Type[Exception], ...] = (Exception,),
     on_retry: Optional[Callable] = None,
+    should_retry: Optional[Callable[[Exception], bool]] = None,
 ) -> Callable:
     """Retry a function/method up to *max_retries* times on specified exceptions.
 
@@ -66,6 +67,9 @@ def retry(
         exceptions:   Exception types that trigger a retry.
         on_retry:     Callable invoked between retries with the same positional
                       and keyword arguments as the wrapped function.
+        should_retry: Optional predicate receiving the caught exception. When
+                      it returns False, the exception is re-raised immediately
+                      without sleeping or retrying.
     """
 
     def decorator(func: Callable) -> Callable:
@@ -75,6 +79,8 @@ def retry(
                 try:
                     return func(*args, **kwargs)
                 except exceptions as exc:
+                    if should_retry is not None and not should_retry(exc):
+                        raise
                     logger.warning(
                         "%s failed (attempt %d/%d): %s",
                         func.__qualname__,

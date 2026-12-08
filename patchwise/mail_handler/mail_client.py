@@ -4,11 +4,19 @@
 import email
 import email.parser
 import email.policy
+import email.utils
 from email.message import EmailMessage
 import logging
 import os
 import ssl
-from smtplib import SMTP, SMTP_SSL, SMTPConnectError, SMTPServerDisconnected
+from smtplib import (
+    SMTP,
+    SMTP_SSL,
+    SMTPException,
+    SMTPRecipientsRefused,
+    SMTPResponseException,
+    SMTPServerDisconnected,
+)
 import imaplib
 from typing import List, Optional
 from imapclient import FLAGGED, IMAPClient
@@ -25,14 +33,107 @@ _MAX_RETRIES = 10
 
 _IMAP_ERRORS = (imaplib.IMAP4.abort, imaplib.IMAP4.error, OSError, ConnectionError)
 # Transient transport failures only. Not plain OSError: SMTPException
-# subclasses it, so auth/recipient errors would be retried pointlessly.
-_SMTP_ERRORS = (
+# subclasses it, so non-transient errors would be retried pointlessly.
+_SMTP_TRANSPORT_ERRORS = (
     SMTPServerDisconnected,
-    SMTPConnectError,
     ConnectionError,
     TimeoutError,
     ssl.SSLError,
 )
+_SMTP_RETRY_CANDIDATES = (
+    *_SMTP_TRANSPORT_ERRORS,
+    SMTPResponseException,
+    SMTPRecipientsRefused,
+)
+
+
+class SMTPDeliveryUnknownError(SMTPException):
+    """Raised when an SMTP send fails after DATA transmission begins.
+
+    Once the message body and ``<CRLF>.<CRLF>`` terminator may have reached the
+    server, the client cannot determine whether the server accepted the message
+    before the final reply was lost. Automatic retries must stop to avoid
+    sending duplicate replies.
+    """
+
+
+def _is_retryable_smtp_error(exc: Exception) -> bool:
+    """Return True for transient SMTP transport errors and explicit 4xx replies."""
+    if isinstance(exc, SMTPDeliveryUnknownError):
+        return False
+    if isinstance(exc, _SMTP_TRANSPORT_ERRORS):
+        return True
+    if isinstance(exc, SMTPResponseException):
+        return 400 <= exc.smtp_code < 500
+    if isinstance(exc, SMTPRecipientsRefused):
+        return any(400 <= code < 500 for code, _ in exc.recipients.values())
+    return False
+
+
+def _format_msg_context(msg: EmailMessage) -> str:
+    """Format identifying metadata for *msg* for SMTP diagnostic logs."""
+    parts = []
+    if msg.get("Subject"):
+        parts.append(f"subject={msg['Subject']!r}")
+    if msg.get("In-Reply-To"):
+        parts.append(f"in_reply_to={msg['In-Reply-To']!r}")
+    recipients = [
+        addr
+        for hdr in ("To", "Cc")
+        if msg.get(hdr)
+        for _, addr in email.utils.getaddresses([msg[hdr]])
+        if addr
+    ]
+    if recipients:
+        parts.append(f"recipients={recipients}")
+    return ", ".join(parts) if parts else "unknown message"
+
+
+class _DataPhaseTrackingMixin:
+    """Track whether an SMTP session has started transmitting the DATA body.
+
+    Before ``354`` is received and the message body is written, transport drops
+    are safe to retry because the server cannot have accepted the message. Once
+    transmission of the body and ``<CRLF>.<CRLF>`` terminator starts, any
+    failure without an explicit valid SMTP reply code leaves the delivery
+    outcome unknown.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._data_phase: Optional[str] = None
+        self.data_outcome_unknown: bool = False
+        super().__init__(*args, **kwargs)
+
+    def send(self, s) -> None:
+        if self._data_phase == "sending_body" and self.sock:
+            self.data_outcome_unknown = True
+            self._data_phase = "awaiting_final_reply"
+        super().send(s)
+
+    def getreply(self):
+        code, repl = super().getreply()
+        if self._data_phase == "awaiting_354" and code == 354:
+            self._data_phase = "sending_body"
+        return code, repl
+
+    def data(self, msg):
+        self._data_phase = "awaiting_354"
+        self.data_outcome_unknown = False
+        try:
+            code, repl = super().data(msg)
+        finally:
+            self._data_phase = None
+        if code == 250 or 400 <= code < 600:
+            self.data_outcome_unknown = False
+        return code, repl
+
+
+class _TrackedSMTP(_DataPhaseTrackingMixin, SMTP):
+    pass
+
+
+class _TrackedSMTP_SSL(_DataPhaseTrackingMixin, SMTP_SSL):
+    pass
 
 
 class MailClient:
@@ -129,18 +230,91 @@ class MailClient:
             return DummySmtp()
         smtp_cfg = self._config.smtp
         if smtp_cfg.ssl:
-            smtp = SMTP_SSL(smtp_cfg.server, smtp_cfg.port)
+            smtp: SMTP = _TrackedSMTP_SSL(smtp_cfg.server, smtp_cfg.port)
         else:
-            smtp = SMTP(smtp_cfg.server, smtp_cfg.port)
-            smtp.starttls()
-        smtp.login(self._config.email, self._config.password)
+            smtp = _TrackedSMTP(smtp_cfg.server, smtp_cfg.port)
+            try:
+                smtp.starttls()
+            except Exception:
+                smtp.close()
+                raise
+        try:
+            smtp.login(self._config.email, self._config.password)
+        except Exception:
+            smtp.close()
+            raise
         return smtp
 
-    @retry(max_retries=_MAX_RETRIES, exceptions=_SMTP_ERRORS)
+    @retry(
+        max_retries=_MAX_RETRIES,
+        exceptions=_SMTP_RETRY_CANDIDATES,
+        should_retry=_is_retryable_smtp_error,
+    )
     def _smtp_send(self, msg: EmailMessage) -> None:
-        """Send *msg* over a fresh SMTP connection, reconnecting on drops."""
-        with self._smtp_builder() as smtp:
-            smtp.send_message(msg)
+        """Send *msg* over a fresh SMTP connection, retrying only safe failures.
+
+        Retries transient transport failures before DATA body submission and
+        explicit 4xx temporary rejections. Permanent 5xx rejections stop
+        immediately. If a failure occurs after DATA payload transmission begins
+        and no valid final SMTP reply is received, raises
+        ``SMTPDeliveryUnknownError`` without retrying to avoid duplicate sends.
+        """
+        delivered = False
+        smtp = self._smtp_builder()
+        smtp_cm = smtp.__enter__()
+        send_exc: Optional[BaseException] = None
+        try:
+            refused = smtp_cm.send_message(msg)
+            delivered = True
+            if refused:
+                logger.warning(
+                    "SMTP server refused some recipients (%s): %s",
+                    _format_msg_context(msg),
+                    refused,
+                )
+        except Exception as exc:
+            if getattr(smtp_cm, "data_outcome_unknown", False) is True:
+                context = _format_msg_context(msg)
+                logger.error(
+                    "SMTP delivery status unknown after DATA submission (%s); "
+                    "pausing automatic retries to avoid duplicate delivery: %s",
+                    context,
+                    exc,
+                )
+                unknown_exc = SMTPDeliveryUnknownError(
+                    f"SMTP delivery status unknown after DATA submission ({context}): {exc}"
+                )
+                send_exc = unknown_exc
+                raise unknown_exc from exc
+            send_exc = exc
+            raise
+        except BaseException as exc:
+            send_exc = exc
+            raise
+        finally:
+            if isinstance(send_exc, SMTPDeliveryUnknownError) and hasattr(
+                smtp, "close"
+            ):
+                smtp.close()
+            try:
+                smtp.__exit__(
+                    type(send_exc) if send_exc is not None else None,
+                    send_exc,
+                    send_exc.__traceback__ if send_exc is not None else None,
+                )
+            except Exception as close_exc:
+                if delivered:
+                    logger.warning(
+                        "SMTP session cleanup failed after delivery: %s",
+                        close_exc,
+                    )
+                elif send_exc is not None:
+                    logger.debug(
+                        "Ignoring SMTP cleanup error after send failure: %s",
+                        close_exc,
+                    )
+                else:
+                    raise
 
     def _apply_recipients(
         self, out: EmailMessage, message: EmailMessage, send_mode: int
