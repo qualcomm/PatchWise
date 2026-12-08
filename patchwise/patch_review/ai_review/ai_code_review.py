@@ -134,6 +134,7 @@ code span). The finding is placed after "end_line". For a single-line finding,
 
 "finding" rules:
 - ASCII characters only.
+- Plain-text kernel mailing-list style, no markdown.
 - Line-wrap at 75 columns (never wrap code, tags, or quoted text).
 - Remove internal reasoning and thinking.
 - Keep `[likely false positive]` prefix if present.
