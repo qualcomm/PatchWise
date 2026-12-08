@@ -21,6 +21,7 @@ import docker
 from docker.errors import DockerException, NotFound
 from docker.models.containers import Container
 from docker.utils.socket import STDERR, STDOUT, frames_iter
+from git import Repo
 
 from patchwise import PACKAGE_NAME, PACKAGE_PATH
 from patchwise.utils.config import parse_config, redis_address
@@ -122,68 +123,97 @@ class DockerManager:
         self.repo_path = repo_path.resolve()
         self.commit_sha = commit_sha
         self.git_subdir = (git_subdir or "").strip("/")
-        self._kernel_overlay_volume: Optional[str] = None
         self._container_object: Optional[Container] = None
         self.client = docker.from_env()
         require_workspace_root(str(self.repo_path))
         self._repo_managed = is_repo_managed(str(self.repo_path))
+        self._external_git_dir = self._find_external_git_dir()
+
+    def _find_external_git_dir(self) -> Optional[Path]:
+        """Return the git common dir when it lives outside ``repo_path``.
+
+        A ``git worktree`` checkout's ``.git`` is a file pointing at an
+        absolute path in the main clone; only ``repo_path`` is mounted, so
+        that directory must be mounted separately at the same path.
+        """
+        git_tree = self.repo_path / self.git_subdir
+        common_dir = Path(Repo(git_tree).common_dir).resolve()
+        return None if common_dir.is_relative_to(self.repo_path) else common_dir
 
     @property
     def _git_workdir(self) -> str:
         return "/".join(filter(None, [str(self.kernel_dir), self.git_subdir]))
 
     @property
-    def _kernel_volume_name(self) -> str:
-        return f"patchwise-kernel-{self.container_name}"
+    def _backing_volume_name(self) -> str:
+        return f"patchwise-backing-{self.container_name}"
+
+    def _overlay_volume_name(self, kind: str) -> str:
+        return f"patchwise-{kind}-{self.container_name}"
 
     @property
-    def _kernel_backing_volume_name(self) -> str:
-        return f"patchwise-kernel-backing-{self.container_name}"
+    def _overlays(self) -> list[tuple[str, Path, str]]:
+        """Return ``(kind, host lowerdir, container target)`` per overlay."""
+        overlays = [("kernel", self.repo_path, str(self.kernel_dir))]
+        if self._external_git_dir:
+            git_dir = self._external_git_dir
+            overlays.append(("gitdir", git_dir, str(git_dir)))
+        return overlays
 
     @staticmethod
     def _mount(source: str, target: str) -> dict[str, dict[str, str]]:
         destination, _, mode = target.partition(":")
         return {source: {"bind": destination, "mode": mode or "ro"}}
 
-    def _setup_kernel_overlay(self) -> str:
-        """Create an overlay volume backed by Docker-managed storage.
+    def _setup_overlays(self) -> None:
+        """Create overlay volumes backed by one Docker-managed volume.
 
         The overlay upper and work directories must not depend on the host
         sandbox path, which can be a small tmpfs. Keeping them in a Docker
         volume places the writable overlay data in Docker's persistent storage.
+        Each overlay gets its own ``<kind>/upper`` and ``<kind>/work`` there.
         """
-        backing_volume = self._kernel_backing_volume_name
-        volume_name = self._kernel_volume_name
-        self.logger.debug(
-            "Creating kernel overlay backing volume '%s'...", backing_volume
-        )
+        backing_volume = self._backing_volume_name
+        overlays = self._overlays
+        self.logger.debug("Creating overlay backing volume '%s'...", backing_volume)
         self.client.volumes.create(backing_volume)
         self.client.containers.run(
             "patchwise-base:latest",
-            ["mkdir", "/backing/upper", "/backing/work"],
+            [
+                "mkdir",
+                "-p",
+                *(
+                    f"/backing/{kind}/{d}"
+                    for kind, _, _ in overlays
+                    for d in ("upper", "work")
+                ),
+            ],
             remove=True,
             user="root",
             network_mode=self._network_mode,
             volumes=self._mount(backing_volume, "/backing:rw"),
         )
         mountpoint = self.client.volumes.get(backing_volume).attrs["Mountpoint"]
-        self.client.volumes.create(
-            volume_name,
-            driver="local",
-            driver_opts={
-                "type": "overlay",
-                "o": (
-                    f"lowerdir={self.repo_path},upperdir={mountpoint}/upper,"
-                    f"workdir={mountpoint}/work,metacopy=on"
-                ),
-                "device": "overlay",
-            },
-        )
-        self.logger.debug("Kernel overlay volume '%s' created.", volume_name)
-        return volume_name
+        for kind, lowerdir, _ in overlays:
+            volume_name = self._overlay_volume_name(kind)
+            self.client.volumes.create(
+                volume_name,
+                driver="local",
+                driver_opts={
+                    "type": "overlay",
+                    "o": (
+                        f"lowerdir={lowerdir},upperdir={mountpoint}/{kind}/upper,"
+                        f"workdir={mountpoint}/{kind}/work,metacopy=on"
+                    ),
+                    "device": "overlay",
+                },
+            )
+            self.logger.debug("Overlay volume '%s' created.", volume_name)
 
-    def _cleanup_kernel_overlay(self) -> None:
-        for volume in (self._kernel_volume_name, self._kernel_backing_volume_name):
+    def _cleanup_overlays(self) -> None:
+        # Remove the overlays before the volume holding their upper/work dirs.
+        volumes = [self._overlay_volume_name(kind) for kind, _, _ in self._overlays]
+        for volume in (*volumes, self._backing_volume_name):
             try:
                 self.client.volumes.get(volume).remove(force=True)
             except NotFound:
@@ -192,8 +222,7 @@ class DockerManager:
                 self.logger.warning(
                     "Failed to remove overlay volume %s: %s", volume, _error_text(error)
                 )
-        self._kernel_overlay_volume = None
-        self.logger.debug("Kernel overlay for %s cleaned up.", self.container_name)
+        self.logger.debug("Overlays for %s cleaned up.", self.container_name)
 
     def _build(self, dockerfile: Path, tag: str) -> None:
         """Keep CLI builds for BuildKit and registry-specific credential lookup.
@@ -278,11 +307,12 @@ class DockerManager:
     ) -> None:
         try:
             self._cleanup_container()
-            self._cleanup_kernel_overlay()
-            self._kernel_overlay_volume = self._setup_kernel_overlay()
-            mounts.update(
-                self._mount(self._kernel_overlay_volume, f"{self.kernel_dir}:rw")
-            )
+            self._cleanup_overlays()
+            self._setup_overlays()
+            for kind, _, target in self._overlays:
+                mounts.update(
+                    self._mount(self._overlay_volume_name(kind), f"{target}:rw")
+                )
             self.logger.info("Starting container %s...", self.container_name)
             self._container_object = self.client.containers.run(
                 self.image_tag,
@@ -300,7 +330,7 @@ class DockerManager:
             # before releasing its overlay volumes, otherwise Docker keeps the
             # volumes in use and teardown leaks both resources.
             self._cleanup_container()
-            self._cleanup_kernel_overlay()
+            self._cleanup_overlays()
             if isinstance(error, DockerException):
                 raise _docker_error(
                     f"start container {self.container_name}", error
@@ -332,7 +362,7 @@ class DockerManager:
                 self._fix_build_directory_permissions()
             except Exception:
                 self._cleanup_container()
-                self._cleanup_kernel_overlay()
+                self._cleanup_overlays()
                 raise
 
     def _exec(
@@ -544,7 +574,7 @@ class DockerManager:
             ) from error
         finally:
             self._container_object = None
-            self._cleanup_kernel_overlay()
+            self._cleanup_overlays()
 
     @classmethod
     def create_shared_build_volume(cls) -> None:
@@ -682,7 +712,10 @@ class DockerManager:
         self._run_root(["git", "clean", "-fdx"], workdir=self._git_workdir)
         # Give the agent ownership of the git tree after root performed the reset.
         # TODO: Does resetting outside the container in --mail mode avoid this?
-        self._run_root(["chown", "-R", "patchwise:patchwise", self._git_workdir])
+        owned = [self._git_workdir]
+        if self._external_git_dir:
+            owned.append(str(self._external_git_dir))
+        self._run_root(["chown", "-R", "patchwise:patchwise", *owned])
 
     def _configure_git_identity(self) -> None:
         for key, value in (

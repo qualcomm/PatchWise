@@ -5,6 +5,7 @@ import io
 import socket
 import subprocess
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -18,6 +19,16 @@ from patchwise.docker import (
     DockerManager,
     check_docker_available,
 )
+
+
+def _overlay_manager(external_git_dir=None):
+    manager = object.__new__(DockerManager)
+    manager.client = Mock()
+    manager.logger = Mock()
+    manager.container_name = "review"
+    manager.repo_path = Path("/repo")
+    manager._external_git_dir = external_git_dir
+    return manager
 
 
 @pytest.mark.parametrize(
@@ -135,47 +146,52 @@ def test_exec_demuxes_interleaved_socket_frames_and_writes_stdin():
     "error",
     [NotFound("missing"), DockerException("unavailable"), OSError("disconnected")],
 )
-def test_overlay_cleanup_attempts_both_volumes_after_error(error):
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
-    manager._kernel_overlay_volume = "overlay"
-    manager.client.volumes.get.side_effect = [error, Mock()]
+def test_overlay_cleanup_attempts_every_volume_after_error(error):
+    manager = _overlay_manager(external_git_dir=Path("/main/.git"))
+    manager.client.volumes.get.side_effect = [error, Mock(), Mock()]
 
-    manager._cleanup_kernel_overlay()
+    manager._cleanup_overlays()
 
     assert manager.client.volumes.get.call_args_list == [
         call("patchwise-kernel-review"),
-        call("patchwise-kernel-backing-review"),
+        call("patchwise-gitdir-review"),
+        call("patchwise-backing-review"),
     ]
-    assert manager._kernel_overlay_volume is None
+
+
+def _overlay_driver_opts(lowerdir, kind):
+    return {
+        "type": "overlay",
+        "o": (
+            f"lowerdir={lowerdir},upperdir=/volumes/backing/{kind}/upper,"
+            f"workdir=/volumes/backing/{kind}/work,metacopy=on"
+        ),
+        "device": "overlay",
+    }
 
 
 def test_overlay_setup_only_creates_volumes():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
-    manager.repo_path = "/repo"
+    manager = _overlay_manager()
     manager.client.volumes.get.return_value.attrs = {"Mountpoint": "/volumes/backing"}
 
-    assert manager._setup_kernel_overlay() == "patchwise-kernel-review"
+    manager._setup_overlays()
 
     manager.client.volumes.get.return_value.remove.assert_not_called()
+    assert manager.client.containers.run.call_args.args[1] == [
+        "mkdir",
+        "-p",
+        "/backing/kernel/upper",
+        "/backing/kernel/work",
+    ]
     assert manager.client.containers.run.call_args.kwargs["volumes"] == {
-        "patchwise-kernel-backing-review": {"bind": "/backing", "mode": "rw"}
+        "patchwise-backing-review": {"bind": "/backing", "mode": "rw"}
     }
     assert manager.client.volumes.create.call_args_list == [
-        call("patchwise-kernel-backing-review"),
+        call("patchwise-backing-review"),
         call(
             "patchwise-kernel-review",
             driver="local",
-            driver_opts={
-                "type": "overlay",
-                "o": "lowerdir=/repo,upperdir=/volumes/backing/upper,workdir=/volumes/backing/work,metacopy=on",
-                "device": "overlay",
-            },
+            driver_opts=_overlay_driver_opts("/repo", "kernel"),
         ),
     ]
 
@@ -273,25 +289,21 @@ def test_run_root_handles_empty_demuxed_streams(output):
 
 
 def test_start_container_cleans_container_and_overlay_after_preparation_failure():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
+    manager = _overlay_manager()
     manager.image_tag = "image"
     manager.kernel_dir = "/kernel"
-    manager._kernel_overlay_volume = None
     manager._container_object = None
-    manager._setup_kernel_overlay = Mock(return_value="overlay")
+    manager._setup_overlays = Mock()
     manager._container = Mock(return_value=Mock())
     manager._configure_git_identity = Mock()
     manager._prepare_kernel_tree = Mock(side_effect=RuntimeError("git failed"))
-    manager._cleanup_kernel_overlay = Mock()
+    manager._cleanup_overlays = Mock()
 
     with pytest.raises(RuntimeError, match="git failed"):
         manager._start_container({}, reset_tree=True)
 
     manager._container.return_value.remove.assert_called_with(force=True)
-    assert manager._cleanup_kernel_overlay.call_count == 2
+    assert manager._cleanup_overlays.call_count == 2
     assert manager._container_object is None
 
 
@@ -441,10 +453,7 @@ def test_container_cleanup_invalidates_cached_object(error):
 
 
 def test_start_container_removes_stale_resources_before_setup_and_caches_new_container():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
+    manager = _overlay_manager()
     manager.image_tag = "image"
     manager._container_object = None
     manager._configure_git_identity = Mock()
@@ -452,8 +461,8 @@ def test_start_container_removes_stale_resources_before_setup_and_caches_new_con
     calls = Mock()
     calls.attach_mock(manager.client.containers.get, "get_container")
     calls.attach_mock(manager.client.volumes.get, "get_volume")
-    manager._setup_kernel_overlay = Mock(return_value="overlay")
-    calls.attach_mock(manager._setup_kernel_overlay, "setup")
+    manager._setup_overlays = Mock()
+    calls.attach_mock(manager._setup_overlays, "setup")
     calls.attach_mock(manager.client.containers.run, "run")
 
     manager._start_container({}, reset_tree=True)
@@ -463,12 +472,12 @@ def test_start_container_removes_stale_resources_before_setup_and_caches_new_con
         call.get_container().remove(force=True),
         call.get_volume("patchwise-kernel-review"),
         call.get_volume().remove(force=True),
-        call.get_volume("patchwise-kernel-backing-review"),
+        call.get_volume("patchwise-backing-review"),
         call.get_volume().remove(force=True),
     ]
     assert calls.mock_calls[6] == call.setup()
     assert manager.client.containers.run.call_args.kwargs["volumes"] == {
-        "overlay": {"bind": str(manager.kernel_dir), "mode": "rw"}
+        "patchwise-kernel-review": {"bind": str(manager.kernel_dir), "mode": "rw"}
     }
     assert manager._container() is manager.client.containers.run.return_value
     manager.client.containers.get.assert_called_once_with("review")
@@ -476,11 +485,7 @@ def test_start_container_removes_stale_resources_before_setup_and_caches_new_con
 
 @pytest.mark.parametrize("stage", ["backing", "helper", "overlay"])
 def test_start_container_cleans_partial_overlay_after_setup_failure(stage):
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
-    manager.repo_path = "/repo"
+    manager = _overlay_manager()
     manager._container_object = None
     manager.client.containers.get.side_effect = NotFound("missing")
     manager.client.volumes.get.return_value.attrs = {"Mountpoint": "/backing"}
@@ -499,24 +504,20 @@ def test_start_container_cleans_partial_overlay_after_setup_failure(stage):
 
     assert manager.client.volumes.get.call_args_list[-2:] == [
         call("patchwise-kernel-review"),
-        call("patchwise-kernel-backing-review"),
+        call("patchwise-backing-review"),
     ]
     assert manager._container_object is None
-    assert manager._kernel_overlay_volume is None
 
 
 @pytest.mark.parametrize(
     "error", [DockerException("unavailable"), OSError("disconnected")]
 )
 def test_start_container_preserves_preparation_error_when_cleanup_fails(error):
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
+    manager = _overlay_manager()
     manager.image_tag = "image"
     manager._container_object = None
     manager.client.containers.get.side_effect = NotFound("missing")
-    manager._setup_kernel_overlay = Mock(return_value="overlay")
+    manager._setup_overlays = Mock()
     manager._configure_git_identity = Mock(side_effect=RuntimeError("git failed"))
     manager.client.containers.run.return_value.remove.side_effect = error
     manager.client.volumes.get.return_value.remove.side_effect = error
@@ -525,7 +526,6 @@ def test_start_container_preserves_preparation_error_when_cleanup_fails(error):
         manager._start_container({}, reset_tree=True)
 
     assert manager._container_object is None
-    assert manager._kernel_overlay_volume is None
 
 
 def test_start_container_cleans_resources_after_permission_failure():
@@ -536,20 +536,17 @@ def test_start_container_cleans_resources_after_permission_failure():
         side_effect=RuntimeError("chown failed")
     )
     manager._cleanup_container = Mock()
-    manager._cleanup_kernel_overlay = Mock()
+    manager._cleanup_overlays = Mock()
 
     with pytest.raises(RuntimeError, match="chown failed"):
         manager.start_container()
 
     manager._cleanup_container.assert_called_once()
-    manager._cleanup_kernel_overlay.assert_called_once()
+    manager._cleanup_overlays.assert_called_once()
 
 
 def test_stop_container_invalidates_cached_object():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
+    manager = _overlay_manager()
     container = Mock()
     manager._container_object = container
 
