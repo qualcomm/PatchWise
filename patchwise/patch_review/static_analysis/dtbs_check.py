@@ -53,6 +53,7 @@ class DtbsCheck(StaticAnalysis):
         )  # TODO use _make_allmodconfig
 
         self.logger.debug(f"Running dtbs_check on: {commit.hexsha}")
+        self.prune_dt_validate_cache()
         try:
             dtbs_check_output = self.docker_manager.run_cmd_with_timer(
                 cmd=[
@@ -64,7 +65,7 @@ class DtbsCheck(StaticAnalysis):
                     f"O={self.docker_manager.build_dir}",
                     f"ARCH={arch}",
                     "LLVM=1",
-                    f"DT_CHECKER_FLAGS=-m --cache-dir {self.docker_manager.build_dir / 'dt-validate-cache'}",
+                    f"DT_CHECKER_FLAGS={self.dt_checker_flags()}",
                     "dtbs_check",
                 ]
                 + cfg_opts,
@@ -112,5 +113,5 @@ class DtbsCheck(StaticAnalysis):
             self.logger.info("No new dtbs_check errors found")
         elif not output.endswith("\n"):
             output += "\n"
-            
+
         return output
