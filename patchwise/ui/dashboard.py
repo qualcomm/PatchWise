@@ -74,6 +74,11 @@ _PHASES = {
     "rca": [("engineer", "engineer"), ("maintainer", "maintainer")],
 }
 
+# A pipeline moves back and forth between the phases of a stage (plan/critique,
+# execute/filter, engineer/maintainer), so a stage's phases are done only once a
+# later stage starts. These phases start a later stage.
+_STAGE_STARTS = {"execute"}
+
 
 def _phase_key(label: str) -> str:
     """Map an agent loop label (e.g. 'critic:r2', 'exec:merged', 'maintainer:r1')
@@ -197,11 +202,17 @@ class Dashboard:
         active = self.phase or _phase_key(self.label)
         order = [k for k, _ in strip]
         active_idx = order.index(active) if active in order else -1
+        done_idx = max(
+            (i for i, k in enumerate(order) if k in _STAGE_STARTS and i <= active_idx),
+            default=0,
+        )
+        if self.done_summary is not None:  # run complete: all done
+            done_idx = len(order)
         chips = Text(no_wrap=True, overflow="crop")
         for i, (key, label) in enumerate(strip):
             if i:
                 chips.append(" → ", style="dim")
-            if i < active_idx:                       # done
+            if i < done_idx:                         # done
                 chips.append("✓ ", style="green")
                 chips.append(label, style="dim")
             elif i == active_idx:                    # active — highlighted
@@ -442,6 +453,7 @@ class Dashboard:
     def on_event(self, kind: str, f: Dict[str, Any]) -> None:
         if kind == events.RUN_START:
             with self._lock:
+                self.done_summary = None
                 self.pipeline = f.get("pipeline")
                 self.target = f.get("target", "") or ""
                 self.model = f.get("model", "") or ""
