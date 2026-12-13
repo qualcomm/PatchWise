@@ -10,7 +10,21 @@ no git — and assert on the rendered text one frame at a time."""
 
 import types
 
-from patchwise.patch_review.ai_review.ai_code_review import AiCodeReview
+from patchwise.patch_review.ai_review.ai_code_review import (
+    AiCodeReview,
+    Planner,
+    Renderer,
+    ReviewAgent,
+)
+
+
+def _role(cls, commit_message: str, diff: str):
+    """A role-Agent shell with just the patch attributes its prompts read;
+    `__new__` skips Agent.__init__ (which needs docker)."""
+    obj = cls.__new__(cls)
+    obj.commit_message = commit_message
+    obj.diff = diff
+    return obj
 
 
 def _review(commit_message: str, diff: str) -> AiCodeReview:
@@ -53,10 +67,10 @@ SAMPLE_DIFF = "\n".join(
 # ---- _valid_cleanup_findings ----------------------------------------------
 
 def test_valid_cleanup_findings_accepts_well_formed_list():
-    assert AiCodeReview._valid_cleanup_findings(
+    assert Renderer._valid_cleanup_findings(
         [{"finding": "leak", "start_line": "P1", "end_line": "P2"}]
     )
-    assert AiCodeReview._valid_cleanup_findings(
+    assert Renderer._valid_cleanup_findings(
         [
             {"finding": "a", "start_line": "C3", "end_line": "C3"},
             {"finding": "b", "start_line": "C1", "end_line": "P9"},
@@ -65,22 +79,22 @@ def test_valid_cleanup_findings_accepts_well_formed_list():
 
 
 def test_valid_cleanup_findings_rejects_bad_shapes():
-    assert not AiCodeReview._valid_cleanup_findings(None)      # not parseable
-    assert not AiCodeReview._valid_cleanup_findings({"finding": "x"})  # dict, not list
-    assert not AiCodeReview._valid_cleanup_findings(["not a dict"])
+    assert not Renderer._valid_cleanup_findings(None)      # not parseable
+    assert not Renderer._valid_cleanup_findings({"finding": "x"})  # dict, not list
+    assert not Renderer._valid_cleanup_findings(["not a dict"])
     # blank finding
-    assert not AiCodeReview._valid_cleanup_findings(
+    assert not Renderer._valid_cleanup_findings(
         [{"finding": "  ", "start_line": "P1", "end_line": "P1"}]
     )
     # missing labels -> re-prompt (renderer no longer defaults them)
-    assert not AiCodeReview._valid_cleanup_findings([{"finding": "x"}])
+    assert not Renderer._valid_cleanup_findings([{"finding": "x"}])
     # not a C<n>/P<n> label
     for bad in [1, "1", "P", "X1", "P1 ", "p1", None, True]:
-        assert not AiCodeReview._valid_cleanup_findings(
+        assert not Renderer._valid_cleanup_findings(
             [{"finding": "x", "start_line": bad, "end_line": "P2"}]
         ), bad
     # one bad element fails the whole batch
-    assert not AiCodeReview._valid_cleanup_findings(
+    assert not Renderer._valid_cleanup_findings(
         [
             {"finding": "ok", "start_line": "P1", "end_line": "P1"},
             {"note": "no finding key"},
@@ -90,7 +104,7 @@ def test_valid_cleanup_findings_rejects_bad_shapes():
 
 def test_valid_cleanup_findings_accepts_empty_list():
     # [] = the review reported no actual issue (issue #130)
-    assert AiCodeReview._valid_cleanup_findings([])
+    assert Renderer._valid_cleanup_findings([])
 
 
 # ---- no-issues path (issue #130) ------------------------------------------
@@ -106,11 +120,19 @@ class _FakeAgent:
         return self.reply if validate(self.reply) else None
 
 
+def _with_fake_renderer(obj: AiCodeReview, reply) -> _FakeAgent:
+    """Attach a Renderer whose model call is the fake; returns the fake."""
+    fake = _FakeAgent(reply)
+    obj.renderer = _role(Renderer, obj.commit_message, obj.diff)
+    obj.renderer.complete_until_json = fake.complete_until_json
+    return fake
+
+
 def test_format_chat_response_empty_findings_returns_empty():
     obj = _review("Subject\n", SAMPLE_DIFF)
-    obj.agent = _FakeAgent([])
+    fake = _with_fake_renderer(obj, [])
     assert obj.format_chat_response("No issues found.") == ""
-    system = obj.agent.prompts[0][0]["content"]
+    system = fake.prompts[0][0]["content"]
     assert "return an empty JSON array" in system[-1]["text"]
 
 
@@ -120,11 +142,12 @@ def test_cleanup_shares_the_planner_cache_prefix():
     # The labeled patch is the first system segment of every phase, cleanup
     # included, so cleanup is a cache hit on the prefix the planner wrote.
     obj = _review("Subject\n\nbody", SAMPLE_DIFF)
-    obj.agent = _FakeAgent([])
+    fake = _with_fake_renderer(obj, [])
     obj.format_chat_response("No issues found.")
-    system = obj.agent.prompts[0][0]
+    system = fake.prompts[0][0]
+    planner = _role(Planner, obj.commit_message, obj.diff)
     assert system["role"] == "system"
-    assert system["content"][0]["text"] == obj._planner_system_prompt()[0]
+    assert system["content"][0]["text"] == planner._planner_system_prompt()[0]
     assert "C3 | body" in system["content"][0]["text"]
     assert "P1 | diff --git a/d.c b/d.c" in system["content"][0]["text"]
 
@@ -133,7 +156,7 @@ def test_cleanup_shares_the_planner_cache_prefix():
 
 def test_label_lines_is_one_based_and_maps_to_split_index():
     text = "alpha\nbeta\ngamma"
-    labeled = AiCodeReview._label_lines(text, "P")
+    labeled = ReviewAgent._label_lines(text, "P")
     assert labeled.splitlines()[0] == "P1 | alpha"
     assert labeled.splitlines()[2] == "P3 | gamma"
 
