@@ -148,8 +148,10 @@ PatchWise merges [`patchwise/default_config.yaml`](patchwise/default_config.yaml
 
 `AiCodeReview` reviews a patch in three phases: **PLAN** (a planner ↔ critic
 loop splits the diff into analysis angles), **EXEC** (a single reviewer covers
-all the angles in one pass against the real code), and **FILTER** (drops
-proven false positives) before rendering the final inline review.
+all the angles in one pass against the real code), and **FILTER** (judges each
+finding as the reviewer records it: keep, drop as a proven false positive, or
+send it back for the reviewer to revise). The kept findings are rendered into
+the final inline review.
 
 ```bash
 patchwise --reviews AiCodeReview
@@ -166,9 +168,19 @@ flowchart TD
     end
 
     B(( )) --> P
-    C -->|converged| D["EXEC\n(review)"]
-    D --> E["FILTER\n(drop false positives)"]
-    E --> F(["Inline review"])
+    C -->|converged| R
+
+    subgraph EXEC["EXEC"]
+        R["Reviewer"]
+    end
+
+    subgraph FILTER["FILTER"]
+        J["FP filter"]
+    end
+
+    R -->|record_finding| J
+    J -->|"keep / drop / revise"| R
+    R -->|done| F(["Inline review\n(kept findings)"])
 ```
 
 Each phase has its own iteration budget, each overridable via env:

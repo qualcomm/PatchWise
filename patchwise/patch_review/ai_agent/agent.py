@@ -122,6 +122,9 @@ class Agent:
         self.output_tokens: int = 0
         self.api_retries: int = 0
         self.exec_iter_cap_hit: bool = False
+        # True while the tool calls of a loop's forced last turn (after the
+        # iteration cap or budget) run; no further turn follows them.
+        self.final_turn: bool = False
 
         # Cumulative wall-clock seconds spent waiting for API responses.
         self.time_waiting_for_ai_response: float = 0.0
@@ -290,7 +293,7 @@ class Agent:
             f"completion_tokens={getattr(usage, 'completion_tokens', None)}"
         )
         if content.strip():
-            self.logger.debug(detail)
+            self.logger.info(f"{detail}\n{content}")
         else:
             self.logger.warning(f"empty final answer — {detail}")
 
@@ -439,7 +442,11 @@ class Agent:
         msg = response.choices[0].message
         messages.append(msg.model_dump())
         if msg.tool_calls:
-            self._dispatch_tool_calls(msg.tool_calls, messages)
+            self.final_turn = True
+            try:
+                self._dispatch_tool_calls(msg.tool_calls, messages)
+            finally:
+                self.final_turn = False
         content = msg.content or ""
         self._log_final_response(response, content)
         return content
