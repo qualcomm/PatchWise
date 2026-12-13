@@ -9,10 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from patchwise.patch_review.ai_review.ai_code_review import AiCodeReview
+from patchwise.patch_review.ai_review.ai_code_review import (
+    AiCodeReview,
+    FpFilter,
+    Renderer,
+)
 from patchwise.patch_review.ai_review import ai_code_review
 from patchwise.patch_review.ai_agent import agent as agent_module
-from patchwise.patch_review.ai_agent.agent import Agent
 from patchwise.utils import config
 
 
@@ -34,14 +37,14 @@ def test_render_kept_default_is_unchanged(impact, proven_drop):
     expected = "Buffer leaks."
     if proven_drop and impact not in ("low", "medium"):
         expected = "[likely false positive] " + expected
-    assert AiCodeReview._render_kept(entry) == expected
-    assert AiCodeReview._render_kept(entry, output_severity=False) == expected
+    assert FpFilter._render_kept(entry) == expected
+    assert FpFilter._render_kept(entry, output_severity=False) == expected
 
 
 @pytest.mark.parametrize("impact", ["low", "medium", "high", " HIGH ", "Medium"])
 def test_render_kept_prefixes_known_impact(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
-    assert AiCodeReview._render_kept(entry, output_severity=True) == (
+    assert FpFilter._render_kept(entry, output_severity=True) == (
         f"[{impact.strip().lower()}] Buffer leaks."
     )
 
@@ -49,12 +52,12 @@ def test_render_kept_prefixes_known_impact(impact):
 @pytest.mark.parametrize("impact", ["", None, "critical", 1, {}, []])
 def test_render_kept_does_not_invent_severity(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
-    assert AiCodeReview._render_kept(entry, output_severity=True) == "Buffer leaks."
+    assert FpFilter._render_kept(entry, output_severity=True) == "Buffer leaks."
 
 
 def test_render_kept_missing_impact_is_unrated():
     assert (
-        AiCodeReview._render_kept({"finding": "Buffer leaks."}, output_severity=True)
+        FpFilter._render_kept({"finding": "Buffer leaks."}, output_severity=True)
         == "Buffer leaks."
     )
 
@@ -67,7 +70,7 @@ def test_render_kept_does_not_turn_empty_finding_into_label(finding):
         "verdict": "drop",
         "proof": "proven false positive",
     }
-    assert AiCodeReview._render_kept(entry, output_severity=True) == ""
+    assert FpFilter._render_kept(entry, output_severity=True) == ""
 
 
 def test_render_kept_combines_severity_and_false_positive_prefixes():
@@ -77,10 +80,10 @@ def test_render_kept_combines_severity_and_false_positive_prefixes():
         "verdict": "drop",
         "proof": "The buffer is freed on the error path.",
     }
-    assert AiCodeReview._render_kept(entry, output_severity=True) == (
+    assert FpFilter._render_kept(entry, output_severity=True) == (
         "[high] [likely false positive] Buffer leaks."
     )
-    assert not AiCodeReview._is_dropped(entry)
+    assert not FpFilter._is_dropped(entry)
 
 
 def _review(tmp_path):
@@ -101,6 +104,16 @@ def _review(tmp_path):
     review.commit = SimpleNamespace(parents=[object()])
     review.build_dir = tmp_path
     return review
+
+
+def _role(cls, review):
+    """A role-Agent shell with the patch attributes its prompts read;
+    `__new__` skips Agent.__init__ (which needs docker)."""
+    obj = cls.__new__(cls)
+    obj.commit_message = review.commit_message
+    obj.diff = review.diff
+    obj.logger = logging.getLogger(__name__)
+    return obj
 
 
 @pytest.mark.parametrize("setting", [None, False, True])
@@ -133,26 +146,31 @@ def test_filter_uses_config_without_changing_verdicts(
         },
         {"finding": "Unrated finding."},
     ]
-    # Exercise the production verdict writer and reader, then the actual cleanup
-    # and output renderers. Only model responses are replaced.
+    # Exercise the production verdict writer and reader (FpFilter.judge), then
+    # the actual cleanup and output renderers. Only model responses are replaced.
     entries = [
         {"impact": "", "verdict": "", "reason": "", "proof": "", **entry}
         for entry in entries
     ]
-    agent = Agent.__new__(Agent)
+    review = _review(tmp_path)
+    fp_filter = _role(FpFilter, review)
+    renderer = _role(Renderer, review)
+    review.fp_filter = fp_filter
+    review.renderer = renderer
     calls = []
 
     def run_agent_loop(*args, **kwargs):
         if streamed:
             for entry in entries:
-                assert agent._tool_record_verdict(**entry)["ok"]
+                assert fp_filter._tool_record_verdict(**entry)["ok"]
 
-    def complete_until_json(messages, **kwargs):
-        calls.append(agent.current_label)
-        if agent.current_label == "fp-filter":
-            assert not streamed
-            return entries
-        assert agent.current_label == "cleanup"
+    def filter_complete_until_json(messages, **kwargs):
+        calls.append(fp_filter.current_label)
+        assert not streamed
+        return entries
+
+    def cleanup_complete_until_json(messages, **kwargs):
+        calls.append(renderer.current_label)
         text = "\n\n".join(expected)
         assert text in messages[1]["content"]
         if cleanup_fails:
@@ -162,10 +180,9 @@ def test_filter_uses_config_without_changing_verdicts(
             for finding in expected
         ]
 
-    review = _review(tmp_path)
-    agent.run_agent_loop = run_agent_loop
-    agent.complete_until_json = complete_until_json
-    review.agent = agent
+    fp_filter.run_agent_loop = run_agent_loop
+    fp_filter.complete_until_json = filter_complete_until_json
+    renderer.complete_until_json = cleanup_complete_until_json
     findings = "\n".join(f"### {entry['finding']}" for entry in entries)
 
     expected = [
@@ -218,7 +235,8 @@ def test_cleanup_preserves_labels_in_each_output_format(
             return None
         return [{"finding": text, "start_line": "P6", "end_line": "P6"}]
 
-    review.agent = SimpleNamespace(complete_until_json=complete_until_json)
+    review.renderer = _role(Renderer, review)
+    review.renderer.complete_until_json = complete_until_json
     final = review.format_chat_response(text)
     if output_format == "inline":
         assert text in final
@@ -249,12 +267,8 @@ def test_filter_rejects_invalid_severity_config(
 ):
     user_config.write_text(contents)
     review = _review(tmp_path)
-    review.agent = SimpleNamespace(
-        verdicts_path_for=lambda label: tmp_path / "verdicts.jsonl",
-        run_agent_loop=lambda *args, **kwargs: None,
-        complete_until_json=lambda *args, **kwargs: [
-            {"finding": "Buffer leaks.", "impact": "high"}
-        ],
+    review.fp_filter = SimpleNamespace(
+        judge=lambda findings: [{"finding": "Buffer leaks.", "impact": "high"}]
     )
     review.format_chat_response = lambda text: pytest.fail(
         "Invalid severity config reached the output renderer"
