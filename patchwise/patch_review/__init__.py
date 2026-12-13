@@ -42,15 +42,18 @@ class PatchReviewResults:
 
 
 def prepare_containers_and_build_volume(
-    reviews: set[str], commit: Commit, repo_path: str
+    reviews: set[str], commit: Commit, repo_path: str, commit_dir: str = ""
 ) -> None:
     """Build all required containers and initialize shared build volume upfront."""
     from patchwise.docker import DockerManager
     from patchwise.patch_review.patch_review import DOCKERFILES_PATH
+    from patchwise.utils.repo_workspace import resolve_git_tree
     from pathlib import Path
 
     all_reviews = {cls.__name__: cls for cls in AVAILABLE_PATCH_REVIEWS}
     selected_reviews = [all_reviews[name] for name in reviews if name in all_reviews]
+
+    git_subdir = resolve_git_tree(repo_path, commit_dir)[2] if commit_dir else ""
 
     logger.info("Building required Docker containers...")
 
@@ -60,7 +63,11 @@ def prepare_containers_and_build_volume(
     base_container_name = f"patchwise-base-latest-{commit.hexsha}-{os.getpid()}"
 
     base_manager = DockerManager(
-        base_image_tag, base_container_name, Path(repo_path), commit.hexsha
+        base_image_tag,
+        base_container_name,
+        Path(repo_path),
+        commit.hexsha,
+        git_subdir=git_subdir,
     )
     base_manager.build_image(base_dockerfile)
 
@@ -81,7 +88,11 @@ def prepare_containers_and_build_volume(
                 f"{image_tag.replace(':', '-')}-{commit.hexsha}-{os.getpid()}"
             )
             manager = DockerManager(
-                image_tag, container_name, Path(repo_path), commit.hexsha
+                image_tag,
+                container_name,
+                Path(repo_path),
+                commit.hexsha,
+                git_subdir=git_subdir,
             )
             manager.build_image(dockerfile_path)
             built_images.add(image_tag)
@@ -145,7 +156,7 @@ def review_commit(
     register_containers_cleanup()
 
     # Prepare containers and build volume upfront
-    prepare_containers_and_build_volume(reviews, commit, repo_path)
+    prepare_containers_and_build_volume(reviews, commit, repo_path, commit_dir)
 
     output = PatchReviewResults(commit)
     collected_results = {}
