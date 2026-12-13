@@ -402,7 +402,7 @@ If you'd like to develop new features or fix existing issues:
 - Fork the repository and create a new branch for your changes.
 - Make your changes with clear, descriptive commit messages.
 - Ensure your code follows the project's coding standards and passes all tests.
-- Submit a pull request (PR) with a detailed description of your changes to pull your changes into the staging branch in the main repository.
+- Submit a pull request (PR) with a detailed description of your changes against the `main` branch.
 
 Please make sure to follow our contribution guidelines before submitting a pull request. [CONTRIBUTING.md](CONTRIBUTING.md)
 
