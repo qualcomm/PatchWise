@@ -723,7 +723,9 @@ reviewed everything the patch affects.
         # while the reviewer works, so either one's prompt cache can expire
         # (after 5 minutes on most providers) before its conversation resumes.
         super()._tool_record_finding(finding, location, dimension)
+        events.emit(events.PHASE, name="filter")
         entry = self.fp_filter.judge(location, finding)
+        events.emit(events.PHASE, name="execute")
         if self.final_turn and FpFilter._is_revise(entry):
             # No turn is left to record the revised finding, so it ships as kept.
             entry["final_turn"] = True
