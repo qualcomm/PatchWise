@@ -294,6 +294,9 @@ class Agent:
         )
         if content.strip():
             self.logger.info(f"{detail}\n{content}")
+        elif self.current_label.startswith("fp-filter"):
+            # The filter answers through record_verdict, so no text is expected.
+            self.logger.debug(detail)
         else:
             self.logger.warning(f"empty final answer — {detail}")
 
