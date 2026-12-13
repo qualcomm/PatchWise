@@ -99,6 +99,7 @@ class Agent:
         kernel_path: str,
         docker_manager: DockerManager,
         enable_edit_tools: bool = False,
+        docs_subdir: Optional[str] = None,
     ):
         self.model = Agent.model
         os.environ["OTEL_SDK_DISABLED"] = "true"
@@ -153,7 +154,9 @@ class Agent:
         self.seen_files |= self._files_in_diff()
 
         self.kernel_path = kernel_path
-        self._docs_subdir = self._detect_docs_tree()
+        self._docs_subdir = (
+            self._detect_docs_tree() if docs_subdir is None else docs_subdir
+        )
 
     @retry(
         max_retries=DEFAULT_MAX_API_RETRIES,
