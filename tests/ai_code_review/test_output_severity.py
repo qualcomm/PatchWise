@@ -154,6 +154,8 @@ def test_filter_uses_config_without_changing_verdicts(
     review = _review(tmp_path)
     fp_filter = _role(FpFilter, review)
     fp_filter.messages = []
+    fp_filter._iters_left = 50
+    fp_filter.current_iteration = 0
     renderer = _role(Renderer, review)
     review.renderer = renderer
     calls = []

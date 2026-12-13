@@ -190,7 +190,7 @@ Each phase has its own iteration budget, each overridable via env:
 | Critic loop | `MAX_PLAN_ITERATIONS = 5` rounds | `PATCHWISE_MAX_PLAN_ITERATIONS` |
 | Critic (per round) | `CRITIC_ITER_CAP = 10` | `PATCHWISE_CRITIC_ITER_CAP` |
 | Execution | `EXEC_ITER_CAP = 100` | `PATCHWISE_EXEC_ITER_CAP` |
-| FP filter | `FP_ITER_CAP = 50` | `PATCHWISE_FP_ITER_CAP` |
+| FP filter (shared by all findings) | `FP_ITER_CAP = 100` | `PATCHWISE_FP_ITER_CAP` |
 
 Artifacts land in `SANDBOX_PATH`:
 `prompt.md`, `plan.json`, `findings.md`, `fp_verdicts.json`,

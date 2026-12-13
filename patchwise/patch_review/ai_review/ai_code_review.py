@@ -761,7 +761,7 @@ class FpFilter(ReviewAgent):
     explored for earlier findings stays in context.
     """
 
-    FP_ITER_CAP = 50
+    FP_ITER_CAP = 100
 
     FP_FILTER_TOOLS = NAVIGATION_TOOLS + ["get_subsystem_review_guide", "record_verdict"]
 
@@ -872,6 +872,8 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         super().__init__(*args)
         self.messages: List[dict] = []
         self.__current_finding = ""
+        # Iterations left across every finding; each judgment spends from it.
+        self._iters_left = self._fp_iter_cap()
 
     def _fp_filter_system_prompt(self) -> tuple[str, ...]:
         return (
@@ -962,14 +964,18 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
 
     def judge(self, location: str, finding: str) -> Dict[str, Any]:
         """Judge one finding, resuming the filter's conversation, and return its
-        verdict entry. A judgment that records no verdict keeps the finding."""
+        verdict entry. A judgment that records no verdict keeps the finding, as
+        does every finding after the iteration budget is spent."""
+        self.__current_finding = f"{location}\n\n{finding}" if location else finding
+        if self._iters_left <= 0:
+            self.logger.warning("[filter] iteration budget spent; keeping the finding.")
+            return {"finding": self.__current_finding}
         verdicts_path = self.verdicts_path_for("fp-filter")
         if not self.messages:
             # Reset the verdicts file so a re-run in the same sandbox starts clean.
             verdicts_path.unlink(missing_ok=True)
             self.messages.append(build_system_message(*self._fp_filter_system_prompt()))
         before = len(self._load_verdicts(verdicts_path))
-        self.__current_finding = f"{location}\n\n{finding}" if location else finding
         self.messages.append({
             "role": "user",
             "content": self.FP_FILTER_USER_TEMPLATE.format(finding=self.__current_finding),
@@ -977,10 +983,11 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         self.run_agent_loop(
             self.messages,
             force_tool_usage=False,
-            max_iterations=self._fp_iter_cap(),
+            max_iterations=self._iters_left,
             allowed_tools=self.FP_FILTER_TOOLS,
             label="fp-filter",
         )
+        self._iters_left -= max(1, self.current_iteration)
         entries = self._load_verdicts(verdicts_path)[before:]
         if not entries:
             self.logger.warning("[filter] no verdict recorded; keeping the finding.")
