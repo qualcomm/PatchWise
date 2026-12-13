@@ -517,15 +517,20 @@ class Dashboard:
 
         elif kind == events.VERDICT:
             drop = f.get("verdict") == "drop"
+            revise = f.get("verdict") == "revise"
             with self._lock:
                 if drop:
                     self.dropped += 1
-                else:
+                elif not revise:
                     self.kept += 1
             self._section("FILTER")
             finding = (f.get("finding", "") or "").strip()
             reason = (f.get("reason", "") or "").strip()
-            if drop:
+            if revise:
+                self._emit(Text.assemble(("? revise  ", "yellow"), (finding, "default")))
+                if reason:
+                    self._emit(Text(reason, style="yellow"), indent=6)
+            elif drop:
                 self._emit(Text.assemble(("· drop  ", "dim"), (finding, "dim"),
                                          (f"   {reason}" if reason else "", "dim")))
             else:
