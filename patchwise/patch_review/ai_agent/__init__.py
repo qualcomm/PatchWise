@@ -30,6 +30,14 @@ def add_ai_arguments(
         "high. Unset uses the model default.",
     )
     parser_or_group.add_argument(
+        "--docs-dir",
+        default=ai.get("docs_dir") or "",
+        metavar="<path>",
+        help="Directory that holds the kernel Documentation/ tree, relative to "
+        "--repo-path, e.g. kernel_platform/common. Unset searches the "
+        "workspace for it.",
+    )
+    parser_or_group.add_argument(
         "--additional-context",
         default="",
         help="Extra text injected into the AI Code Review prompt.",
@@ -44,5 +52,6 @@ def apply_ai_args(args: argparse.Namespace, config: Dict) -> None:
     Agent.model = args.model
     Agent.api_base = args.provider
     Agent.reasoning_effort = args.reasoning_effort or None
+    Agent.docs_dir = args.docs_dir.rstrip("/") or None
     Agent.api_key = config.get("ai", {}).get("api_key") or None
     Agent.extra_headers = config.get("ai", {}).get("extra_headers") or None

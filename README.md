@@ -97,8 +97,8 @@
        api_key: "<your-api-key>"
    ```
 
-   The `ai:` block also accepts `model`, `provider`, and `reasoning_effort`,
-   which set the defaults for the corresponding CLI flags.
+   The `ai:` block also accepts `model`, `provider`, `reasoning_effort`, and
+   `docs_dir`, which set the defaults for the corresponding CLI flags.
 
 1. **Run help message:**
 
@@ -392,6 +392,7 @@ Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filter
 - `--model`: Specify the AI model to use for code review. (default: `openai/responses/Pro`). Use the `openai/responses/` prefix for OpenAI models, e.g. `openai/responses/gpt-6.1-sol`, which routes requests through the `/v1/responses`.
 - `--provider`: The base URL for the AI model API. (default: `https://api.openai.com/v1`)
 - `--reasoning-effort`: Reasoning-effort hint for reasoning models, e.g. `low`/`medium`/`high`. Unset uses the model default.
+- `--docs-dir`: Directory that holds the kernel `Documentation/` tree, relative to `--repo-path`, e.g. `kernel_platform/common`. Unset searches the workspace for it.
 - `--additional-context`: Extra text injected into the review/analysis prompt (e.g. a known reproducer or debugging notes). Shared across review and `--rca` modes.
 
 ### Crashdump RCA Options (require `--rca`)

@@ -34,6 +34,10 @@ ai:
     models: {}
     # Accepts: "inline" or "gerrit".
     output_format: "inline"
+    # Directory that holds the kernel Documentation/ tree, relative to
+    # --repo-path, e.g. "kernel_platform/common". Leave empty to search the
+    # workspace for it.
+    docs_dir: ""
     code_review:
         # Prefix findings with the filter's low/medium/high impact rating.
         output_severity: false
