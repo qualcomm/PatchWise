@@ -43,8 +43,9 @@ class ReviewAgent(Agent):
         commit: Any,
         commit_message: str,
         diff: str,
+        docs_subdir: str,
     ):
-        super().__init__(kernel_path, docker_manager)
+        super().__init__(kernel_path, docker_manager, docs_subdir=docs_subdir)
         self.commit = commit
         self.commit_message = commit_message
         self.diff = diff
@@ -1135,6 +1136,7 @@ class AiCodeReview(AiReview):
             self.commit,
             self.commit_message,
             self.diff,
+            self.agent._docs_subdir,
         )
         self.selector = SubsystemSelector(*args)
         self.planner = Planner(*args)
