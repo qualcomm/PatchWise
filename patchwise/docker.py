@@ -424,6 +424,9 @@ class DockerManager:
                     elif stream == STDERR:
                         stderr.extend(data)
             finally:
+                response = getattr(raw_socket, "_response", None)
+                if response is not None:
+                    response.close()
                 raw_socket.close()
                 writer.join()
             if write_error:
