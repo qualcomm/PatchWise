@@ -590,8 +590,11 @@ class Agent:
             ("Documentation/CodingStyle",             "Linux kernel coding style"),
             ("Documentation/SubmittingPatches",       ""),
         ]
+        blocklist = parse_config().get("indexing", {}).get("blocklist") or []
         for leaf, content_marker in sentinels:
             rg_args = ["rg", "-l"]
+            for entry in blocklist:
+                rg_args += ["--glob", f"!{entry}"]
             if content_marker:
                 rg_args += ["--glob", leaf.split("/")[-1], content_marker]
             else:
