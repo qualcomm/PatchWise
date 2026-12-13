@@ -35,6 +35,7 @@ def agent(monkeypatch):
         "api_key",
         "reasoning_effort",
         "extra_headers",
+        "docs_dir",
     ):
         monkeypatch.setattr(Agent, name, getattr(Agent, name))
     apply_ai_args(
@@ -42,6 +43,7 @@ def agent(monkeypatch):
             model="openai/Pro",
             provider="https://openai-compatible-provider.test/v1/",
             reasoning_effort=None,
+            docs_dir="",
         ),
         {
             "ai": {

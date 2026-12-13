@@ -88,6 +88,7 @@ class Agent:
     api_key: Optional[str] = None
     reasoning_effort: Optional[str] = None
     extra_headers: Optional[dict[str, str]] = None
+    docs_dir: Optional[str] = None
 
     @classmethod
     def get_logger(cls) -> logging.Logger:
@@ -154,9 +155,13 @@ class Agent:
         self.seen_files |= self._files_in_diff()
 
         self.kernel_path = kernel_path
-        self._docs_subdir = (
-            self._detect_docs_tree() if docs_subdir is None else docs_subdir
-        )
+        if docs_subdir is None:
+            docs_subdir = (
+                self._check_docs_dir(self.docs_dir)
+                if self.docs_dir
+                else self._detect_docs_tree()
+            )
+        self._docs_subdir = docs_subdir
 
     @retry(
         max_retries=DEFAULT_MAX_API_RETRIES,
@@ -577,6 +582,17 @@ class Agent:
     def _container_kernel_path(self, rel: str) -> str:
         """Return a kernel-relative path anchored at the container kernel root."""
         return str(self.docker_manager.kernel_dir / rel)
+
+    def _check_docs_dir(self, docs_dir: str) -> str:
+        """Return the configured docs dir, raising unless it holds Documentation/."""
+        docs = self.docker_manager.kernel_dir / docs_dir / "Documentation"
+        found = self.docker_manager.exec_command(["test", "-d", str(docs)], cwd=None)
+        if found.exit_code != 0:
+            raise ValueError(
+                f"--docs-dir must be a directory under --repo-path that holds "
+                f"Documentation/: {docs_dir}"
+            )
+        return docs_dir
 
     def _detect_docs_tree(self) -> str:
         """Workspace-relative dir of the Linux Documentation/, detected in-container.
