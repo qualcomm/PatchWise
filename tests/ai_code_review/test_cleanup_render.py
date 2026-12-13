@@ -3,8 +3,8 @@
 
 """Unit tests for the review-cleanup render/collapse logic (no LLM/docker/git).
 
-`_render_inline_review`, `_is_diff_marker`, `_diff_start_line`, `_label_lines`,
-and `_source_line` are pure functions of `self.commit_message` / `self.diff` (plus their arguments),
+`__render_inline_review`, `__is_diff_marker`, `__diff_start_line`, `__label_lines`,
+and `__source_line` are pure functions of `self.commit_message` / `self.diff` (plus their arguments),
 so we drive them against an instance built with `__new__` — no Agent, no docker,
 no git — and assert on the rendered text one frame at a time."""
 
@@ -64,13 +64,13 @@ SAMPLE_DIFF = "\n".join(
 )
 
 
-# ---- _valid_cleanup_findings ----------------------------------------------
+# ---- __valid_cleanup_findings ---------------------------------------------
 
 def test_valid_cleanup_findings_accepts_well_formed_list():
-    assert Renderer._valid_cleanup_findings(
+    assert Renderer._Renderer__valid_cleanup_findings(
         [{"finding": "leak", "start_line": "P1", "end_line": "P2"}]
     )
-    assert Renderer._valid_cleanup_findings(
+    assert Renderer._Renderer__valid_cleanup_findings(
         [
             {"finding": "a", "start_line": "C3", "end_line": "C3"},
             {"finding": "b", "start_line": "C1", "end_line": "P9"},
@@ -79,22 +79,22 @@ def test_valid_cleanup_findings_accepts_well_formed_list():
 
 
 def test_valid_cleanup_findings_rejects_bad_shapes():
-    assert not Renderer._valid_cleanup_findings(None)      # not parseable
-    assert not Renderer._valid_cleanup_findings({"finding": "x"})  # dict, not list
-    assert not Renderer._valid_cleanup_findings(["not a dict"])
+    assert not Renderer._Renderer__valid_cleanup_findings(None)      # not parseable
+    assert not Renderer._Renderer__valid_cleanup_findings({"finding": "x"})  # dict, not list
+    assert not Renderer._Renderer__valid_cleanup_findings(["not a dict"])
     # blank finding
-    assert not Renderer._valid_cleanup_findings(
+    assert not Renderer._Renderer__valid_cleanup_findings(
         [{"finding": "  ", "start_line": "P1", "end_line": "P1"}]
     )
     # missing labels -> re-prompt (renderer no longer defaults them)
-    assert not Renderer._valid_cleanup_findings([{"finding": "x"}])
+    assert not Renderer._Renderer__valid_cleanup_findings([{"finding": "x"}])
     # not a C<n>/P<n> label
     for bad in [1, "1", "P", "X1", "P1 ", "p1", None, True]:
-        assert not Renderer._valid_cleanup_findings(
+        assert not Renderer._Renderer__valid_cleanup_findings(
             [{"finding": "x", "start_line": bad, "end_line": "P2"}]
         ), bad
     # one bad element fails the whole batch
-    assert not Renderer._valid_cleanup_findings(
+    assert not Renderer._Renderer__valid_cleanup_findings(
         [
             {"finding": "ok", "start_line": "P1", "end_line": "P1"},
             {"note": "no finding key"},
@@ -104,7 +104,7 @@ def test_valid_cleanup_findings_rejects_bad_shapes():
 
 def test_valid_cleanup_findings_accepts_empty_list():
     # [] = the review reported no actual issue (issue #130)
-    assert Renderer._valid_cleanup_findings([])
+    assert Renderer._Renderer__valid_cleanup_findings([])
 
 
 # ---- no-issues path (issue #130) ------------------------------------------
@@ -147,16 +147,16 @@ def test_cleanup_shares_the_planner_cache_prefix():
     system = fake.prompts[0][0]
     planner = _role(Planner, obj.commit_message, obj.diff)
     assert system["role"] == "system"
-    assert system["content"][0]["text"] == planner._planner_system_prompt()[0]
+    assert system["content"][0]["text"] == planner.planner_system_prompt()[0]
     assert "C3 | body" in system["content"][0]["text"]
     assert "P1 | diff --git a/d.c b/d.c" in system["content"][0]["text"]
 
 
-# ---- _label_lines / _source_line ------------------------------------------
+# ---- __label_lines / __source_line ----------------------------------------
 
 def test_label_lines_is_one_based_and_maps_to_split_index():
     text = "alpha\nbeta\ngamma"
-    labeled = ReviewAgent._label_lines(text, "P")
+    labeled = ReviewAgent._ReviewAgent__label_lines(text, "P")
     assert labeled.splitlines()[0] == "P1 | alpha"
     assert labeled.splitlines()[2] == "P3 | gamma"
 
@@ -165,19 +165,19 @@ def test_source_line_maps_labels_onto_numbered_source():
     # C<n> is commit line n; P<n> is diff line n, after the blank separator.
     cm = "subject line\n\nbody one"
     review = _review(cm, SAMPLE_DIFF)
-    raw = review._numbered_source.split("\n")
-    assert raw[review._source_line("C1") - 1] == "subject line"
-    assert raw[review._source_line("C3") - 1] == "body one"
-    assert raw[review._source_line("P1") - 1] == "diff --git a/d.c b/d.c"
-    assert raw[review._source_line("P9") - 1] == "+\t\treturn -ENOMEM;"
+    raw = review._AiCodeReview__numbered_source.split("\n")
+    assert raw[review._AiCodeReview__source_line("C1") - 1] == "subject line"
+    assert raw[review._AiCodeReview__source_line("C3") - 1] == "body one"
+    assert raw[review._AiCodeReview__source_line("P1") - 1] == "diff --git a/d.c b/d.c"
+    assert raw[review._AiCodeReview__source_line("P9") - 1] == "+\t\treturn -ENOMEM;"
 
 
-# ---- _diff_start_line -----------------------------------------------------
+# ---- __diff_start_line ----------------------------------------------------
 
 def test_diff_start_line_points_at_first_diff_line():
     cm = "subject line\n\nbody one\nbody two"  # 4 lines
     raw = f"{cm}\n\n{SAMPLE_DIFF}".split("\n")
-    ds = AiCodeReview._diff_start_line(cm)
+    ds = AiCodeReview._AiCodeReview__diff_start_line(cm)
     # 1-based: everything before ds is commit message + the blank separator.
     assert raw[ds - 1] == "diff --git a/d.c b/d.c"
     assert raw[ds - 2] == ""  # the blank separator line
@@ -186,17 +186,17 @@ def test_diff_start_line_points_at_first_diff_line():
 def test_diff_start_line_single_line_commit_message():
     cm = "one line only"
     raw = f"{cm}\n\n{SAMPLE_DIFF}".split("\n")
-    ds = AiCodeReview._diff_start_line(cm)
+    ds = AiCodeReview._AiCodeReview__diff_start_line(cm)
     assert raw[ds - 1] == "diff --git a/d.c b/d.c"
 
 
-# ---- _is_diff_marker ------------------------------------------------------
+# ---- __is_diff_marker -----------------------------------------------------
 
 def test_is_diff_marker_only_file_and_hunk_headers():
     # Only the two lines that locate a finding are markers.
-    assert AiCodeReview._is_diff_marker("diff --git a/f.c b/f.c")
-    assert AiCodeReview._is_diff_marker("@@ -1,2 +1,3 @@")
-    assert AiCodeReview._is_diff_marker("@@ -1 +1 @@ static int foo(void)")
+    assert AiCodeReview._AiCodeReview__is_diff_marker("diff --git a/f.c b/f.c")
+    assert AiCodeReview._AiCodeReview__is_diff_marker("@@ -1,2 +1,3 @@")
+    assert AiCodeReview._AiCodeReview__is_diff_marker("@@ -1 +1 @@ static int foo(void)")
 
 
 def test_is_diff_marker_other_headers_are_not_markers():
@@ -213,13 +213,13 @@ def test_is_diff_marker_other_headers_are_not_markers():
         "Binary files a and b differ",
         r"\ No newline at end of file",
     ]:
-        assert not AiCodeReview._is_diff_marker(line), line
+        assert not AiCodeReview._AiCodeReview__is_diff_marker(line), line
 
 
 def test_is_diff_marker_plain_code_is_not_a_marker():
-    assert not AiCodeReview._is_diff_marker(" 	int ret;")
-    assert not AiCodeReview._is_diff_marker("+	ret = bar(buf);")
-    assert not AiCodeReview._is_diff_marker("-	old_line();")
+    assert not AiCodeReview._AiCodeReview__is_diff_marker(" 	int ret;")
+    assert not AiCodeReview._AiCodeReview__is_diff_marker("+	ret = bar(buf);")
+    assert not AiCodeReview._AiCodeReview__is_diff_marker("-	old_line();")
 
 
 def test_is_diff_marker_body_line_that_reads_like_a_header():
@@ -232,19 +232,19 @@ def test_is_diff_marker_body_line_that_reads_like_a_header():
         " diff --git example in context",
         "+@@ -1 +1 @@ style string",
     ]:
-        assert not AiCodeReview._is_diff_marker(line), line
+        assert not AiCodeReview._AiCodeReview__is_diff_marker(line), line
     # The real headers, at column 0, are still markers.
-    assert AiCodeReview._is_diff_marker("diff --git a/x b/x")
-    assert AiCodeReview._is_diff_marker("@@ -1,1 +1,1 @@")
+    assert AiCodeReview._AiCodeReview__is_diff_marker("diff --git a/x b/x")
+    assert AiCodeReview._AiCodeReview__is_diff_marker("@@ -1,1 +1,1 @@")
 
 
-# ---- _render_inline_review ------------------------------------------------
+# ---- __render_inline_review -----------------------------------------------
 
 def _numbered_lookup(review: AiCodeReview):
-    """Map raw source line -> 1-based `_numbered_source` line, the number a
-    cleanup label resolves to (see `_source_line`)."""
+    """Map raw source line -> 1-based `__numbered_source` line, the number a
+    cleanup label resolves to (see `__source_line`)."""
     return {
-        line: i for i, line in enumerate(review._numbered_source.split("\n"), 1)
+        line: i for i, line in enumerate(review._AiCodeReview__numbered_source.split("\n"), 1)
     }
 
 
@@ -253,7 +253,7 @@ def test_render_keeps_commit_message_and_markers_collapses_rest():
     review = _review(cm, SAMPLE_DIFF)
     lookup = _numbered_lookup(review)
     anchor = lookup["+		return ret;"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [{"finding": "buf leaks: add kfree(buf) before return ret.",
           "start_line": anchor - 2, "end_line": anchor}]
     )
@@ -283,7 +283,7 @@ def test_render_finding_lands_after_its_end_line():
     review = _review(cm, SAMPLE_DIFF)
     lookup = _numbered_lookup(review)
     anchor = lookup["+	ret = bar(buf);"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [{"finding": "MYFINDING", "start_line": anchor, "end_line": anchor}]
     ).split("\n")
     quoted = "> +	ret = bar(buf);"
@@ -296,7 +296,7 @@ def test_render_finding_lands_after_its_end_line():
 def test_render_empty_findings_collapses_entire_diff():
     cm = "subj\n\nbody line"
     review = _review(cm, SAMPLE_DIFF)
-    out = review._render_inline_review([])
+    out = review._AiCodeReview__render_inline_review([])
     # Commit message survives; with no findings, no diff marker is kept.
     assert "> subj" in out
     assert "> diff --git a/d.c b/d.c" not in out
@@ -325,7 +325,7 @@ def test_render_keeps_only_the_file_block_with_a_finding():
     review = _review(cm, two_files)
     lookup = _numbered_lookup(review)
     anchor = lookup["+	ret = bar(buf);"]  # a finding in the FIRST file only
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [{"finding": "ONLY_FIRST", "start_line": anchor, "end_line": anchor}]
     )
     # First file's header is kept (it has a finding); second file's is not.
@@ -343,7 +343,7 @@ def test_render_merges_adjacent_ranges_into_one_span():
     assert b == a + 1
     # Two single-line findings on consecutive lines: adjacency (lo <= hi + 1)
     # merges them into one span with no placeholder splitting the two lines.
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [
             {"finding": "F1", "start_line": a, "end_line": a},
             {"finding": "F2", "start_line": b, "end_line": b},
@@ -363,7 +363,7 @@ def test_render_multiline_range_keeps_whole_span():
     lo = lookup["+		return -ENOMEM;"]
     hi = lookup["+		return ret;"]
     # A single finding spanning the whole added block keeps every line in it.
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [{"finding": "SPAN", "start_line": lo, "end_line": hi}]
     )
     for src in ["+		return -ENOMEM;", "+	ret = bar(buf);",
@@ -378,7 +378,7 @@ def test_render_clamps_and_swaps_bad_ranges():
     # are dicts with a non-empty finding and integer line numbers, but not that
     # those integers are in range or ordered): out-of-range and reversed spans
     # must clamp/swap, not raise.
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [
             {"finding": "OOR", "start_line": 9999, "end_line": 10000},
             {"finding": "REV", "start_line": 12, "end_line": 8},
@@ -395,7 +395,7 @@ def test_render_no_trailing_placeholder_after_last_finding():
     review = _review(cm, SAMPLE_DIFF)
     lookup = _numbered_lookup(review)
     anchor = lookup["+	ret = bar(buf);"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [{"finding": "LAST", "start_line": anchor, "end_line": anchor}]
     )
     # The finding is the last meaningful content; nothing collapses after it.
@@ -408,7 +408,7 @@ def test_render_shared_end_line_lists_findings_in_order():
     review = _review(cm, SAMPLE_DIFF)
     lookup = _numbered_lookup(review)
     anchor = lookup["+		return ret;"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [
             {"finding": "FIRST", "start_line": anchor, "end_line": anchor},
             {"finding": "SECOND", "start_line": anchor, "end_line": anchor},
@@ -446,7 +446,7 @@ def test_render_collapses_gap_longer_than_threshold():
     lookup = _numbered_lookup(review)
     lo = lookup["+	target();"]
     hi = lookup["+	tail_target();"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [
             {"finding": "TOP", "start_line": lo, "end_line": lo},
             {"finding": "BOT", "start_line": hi, "end_line": hi},
@@ -467,7 +467,7 @@ def test_render_keeps_gap_at_threshold_verbatim():
     lookup = _numbered_lookup(review)
     lo = lookup["+	target();"]
     hi = lookup["+	tail_target();"]
-    out = review._render_inline_review(
+    out = review._AiCodeReview__render_inline_review(
         [
             {"finding": "TOP", "start_line": lo, "end_line": lo},
             {"finding": "BOT", "start_line": hi, "end_line": hi},
@@ -478,7 +478,7 @@ def test_render_keeps_gap_at_threshold_verbatim():
     assert ">  	filler_9();" in out
 
 
-# ---- _gerrit_comments (ai.output_format: gerrit) -------------------------
+# ---- __gerrit_comments (ai.output_format: gerrit) ------------------------
 
 
 def test_gerrit_comments_follow_comment_input():
@@ -506,7 +506,7 @@ def test_gerrit_comments_follow_comment_input():
     def c(message, **anchor):
         return dict(anchor, message=message, unresolved=True)
 
-    assert review._gerrit_comments(findings) == {
+    assert review._AiCodeReview__gerrit_comments(findings) == {
         "/COMMIT_MSG": [c("subject", line=7), c("body", line=9)],
         "d.c": [
             c("file"),
@@ -524,7 +524,7 @@ def test_gerrit_comments_preserve_multiple_findings_on_same_end_line():
     review.commit = types.SimpleNamespace(parents=[])
     end_line = _numbered_lookup(review)["+\tret = bar(buf);"]
 
-    assert review._gerrit_comments(
+    assert review._AiCodeReview__gerrit_comments(
         [
             {"finding": "first", "start_line": end_line, "end_line": end_line},
             {"finding": "second", "start_line": end_line, "end_line": end_line},

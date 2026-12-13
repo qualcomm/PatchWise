@@ -37,14 +37,14 @@ def test_render_kept_default_is_unchanged(impact, proven_drop):
     expected = "Buffer leaks."
     if proven_drop and impact not in ("low", "medium"):
         expected = "[likely false positive] " + expected
-    assert FpFilter._render_kept(entry) == expected
-    assert FpFilter._render_kept(entry, output_severity=False) == expected
+    assert FpFilter.render_kept(entry) == expected
+    assert FpFilter.render_kept(entry, output_severity=False) == expected
 
 
 @pytest.mark.parametrize("impact", ["low", "medium", "high", " HIGH ", "Medium"])
 def test_render_kept_prefixes_known_impact(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
-    assert FpFilter._render_kept(entry, output_severity=True) == (
+    assert FpFilter.render_kept(entry, output_severity=True) == (
         f"[{impact.strip().lower()}] Buffer leaks."
     )
 
@@ -52,12 +52,12 @@ def test_render_kept_prefixes_known_impact(impact):
 @pytest.mark.parametrize("impact", ["", None, "critical", 1, {}, []])
 def test_render_kept_does_not_invent_severity(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
-    assert FpFilter._render_kept(entry, output_severity=True) == "Buffer leaks."
+    assert FpFilter.render_kept(entry, output_severity=True) == "Buffer leaks."
 
 
 def test_render_kept_missing_impact_is_unrated():
     assert (
-        FpFilter._render_kept({"finding": "Buffer leaks."}, output_severity=True)
+        FpFilter.render_kept({"finding": "Buffer leaks."}, output_severity=True)
         == "Buffer leaks."
     )
 
@@ -70,7 +70,7 @@ def test_render_kept_does_not_turn_empty_finding_into_label(finding):
         "verdict": "drop",
         "proof": "proven false positive",
     }
-    assert FpFilter._render_kept(entry, output_severity=True) == ""
+    assert FpFilter.render_kept(entry, output_severity=True) == ""
 
 
 def test_render_kept_combines_severity_and_false_positive_prefixes():
@@ -80,10 +80,10 @@ def test_render_kept_combines_severity_and_false_positive_prefixes():
         "verdict": "drop",
         "proof": "The buffer is freed on the error path.",
     }
-    assert FpFilter._render_kept(entry, output_severity=True) == (
+    assert FpFilter.render_kept(entry, output_severity=True) == (
         "[high] [likely false positive] Buffer leaks."
     )
-    assert not FpFilter._is_dropped(entry)
+    assert not FpFilter.is_dropped(entry)
 
 
 def _review(tmp_path):
@@ -196,7 +196,7 @@ def test_filter_uses_config_without_changing_verdicts(
             f"[{impact}] {text}"
             for impact, text in zip(("low", "medium", "high"), expected[:3])
         ]
-    final, kept, before, floored = review._finalize_review(verdicts)
+    final, kept, before, floored = review._AiCodeReview__finalize_review(verdicts)
 
     assert calls == ["cleanup"]
     if output_format == "gerrit":
@@ -272,4 +272,6 @@ def test_filter_rejects_invalid_severity_config(
     )
 
     with pytest.raises(ValueError, match=message):
-        review._finalize_review([{"finding": "Buffer leaks.", "impact": "high"}])
+        review._AiCodeReview__finalize_review(
+            [{"finding": "Buffer leaks.", "impact": "high"}]
+        )
