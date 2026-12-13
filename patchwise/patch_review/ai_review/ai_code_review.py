@@ -244,8 +244,8 @@ class SubsystemSelector(ReviewAgent):
                     "sweep many rows per `bash` call instead of one call per "
                     "regex. Substitute the changed paths for FILES:\n"
                     "  for re in 'regmap_' 'clk_prepare' 'dma_map_'; do\n"
-                    "    rg -q -e \"$re\" FILES && echo \"$re yes\" || "
-                    "echo \"$re no\"\n"
+                    '    rg -q -e "$re" FILES && echo "$re yes" || '
+                    'echo "$re no"\n'
                     "  done\n"
                     "Return only JSON:\n"
                     '{"subsystem_guides": ["guide.md"]}\n'
@@ -360,10 +360,14 @@ same format as before.
     ) -> Optional[List[Dict[str, Any]]]:
         """Re-invoke the planner (same conversation) to act on critic feedback."""
         fb_text = "\n".join(
-            f"- {f}" for f in (feedback if isinstance(feedback, list) else [str(feedback)])
+            f"- {f}"
+            for f in (feedback if isinstance(feedback, list) else [str(feedback)])
         )
         plan_messages.append(
-            {"role": "user", "content": self.PLANNER_REVISE_TEMPLATE.format(feedback=fb_text)}
+            {
+                "role": "user",
+                "content": self.PLANNER_REVISE_TEMPLATE.format(feedback=fb_text),
+            }
         )
         self.run_agent_loop(
             plan_messages,
@@ -520,12 +524,18 @@ sharper list is better than a longer duplicative one.
 
     def __critic_iter_cap(self) -> int:
         raw = os.environ.get("PATCHWISE_CRITIC_ITER_CAP")
-        return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.CRITIC_ITER_CAP
+        return (
+            int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.CRITIC_ITER_CAP
+        )
 
     def critique_plan(
-        self, preloaded_guides: OrderedDict[str, str], commit_text: str,
-        tasks: List[Dict[str, Any]], critic_messages: List[dict],
-        digest: str, bloat_note: str = "",
+        self,
+        preloaded_guides: OrderedDict[str, str],
+        commit_text: str,
+        tasks: List[Dict[str, Any]],
+        critic_messages: List[dict],
+        digest: str,
+        bloat_note: str = "",
     ) -> Dict[str, Any]:
         """Critic pass: returns {material: bool, feedback: [str]}. The critic does
         not edit the work-list — it only tells the planner what to fix.
@@ -535,25 +545,29 @@ sharper list is better than a longer duplicative one.
         coverage pass still in context.
         """
         if critic_messages:
-            critic_messages.append({
-                "role": "user",
-                "content": self.CRITIC_RESUME_TEMPLATE.format(
-                    plan=json.dumps(tasks, indent=2),
-                    bloat_note=bloat_note,
-                ),
-            })
-        else:
-            critic_messages.extend([
-                build_system_message(*self.__critic_system_prompt()),
+            critic_messages.append(
                 {
                     "role": "user",
-                    "content": self.__render_loaded_refs(preloaded_guides)
-                    + self.CRITIC_USER_TEMPLATE.format(
+                    "content": self.CRITIC_RESUME_TEMPLATE.format(
                         plan=json.dumps(tasks, indent=2),
-                    )
-                    + digest,
-                },
-            ])
+                        bloat_note=bloat_note,
+                    ),
+                }
+            )
+        else:
+            critic_messages.extend(
+                [
+                    build_system_message(*self.__critic_system_prompt()),
+                    {
+                        "role": "user",
+                        "content": self.__render_loaded_refs(preloaded_guides)
+                        + self.CRITIC_USER_TEMPLATE.format(
+                            plan=json.dumps(tasks, indent=2),
+                        )
+                        + digest,
+                    },
+                ]
+            )
         # The critic gets get_subsystem_review_guide + read_doc (wired in
         # __critic_system_prompt) plus read_binding and search_docs. It gets no
         # code-reading or search tools (read_file/grep/find_*) and deliberately no
@@ -585,8 +599,7 @@ sharper list is better than a longer duplicative one.
         if not preloaded_guides:
             return ""
         parts = [
-            f"### {key}\n\n{content}\n"
-            for key, content in preloaded_guides.items()
+            f"### {key}\n\n{content}\n" for key, content in preloaded_guides.items()
         ]
         return "\n".join(parts) + "\n"
 
@@ -598,12 +611,11 @@ class Reviewer(ReviewAgent):
 
     # Reviewer loads guides and streams findings; the filter records verdicts.
     EXEC_TOOLS = NAVIGATION_TOOLS + [
-        "get_subsystem_review_guide", "record_finding",
+        "get_subsystem_review_guide",
+        "record_finding",
     ]
 
-    EXECUTION_DIRECTIVE = (
-        "Review the patch shown above, recording each issue you find as you confirm it.\n\n"
-    )
+    EXECUTION_DIRECTIVE = "Review the patch shown above, recording each issue you find as you confirm it.\n\n"
 
     # Phase 2 (EXECUTION) prompt
 
@@ -681,7 +693,9 @@ reviewed everything the patch affects.
     def __exec_iter_cap(self) -> int:
         """Per-unit iteration cap (env override of EXEC_ITER_CAP)."""
         raw = os.environ.get("PATCHWISE_EXEC_ITER_CAP")
-        return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.EXEC_ITER_CAP
+        return (
+            int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.EXEC_ITER_CAP
+        )
 
     def run_unit(
         self, idx: int, n: int, task: Dict[str, Any], shared_user: str
@@ -763,7 +777,10 @@ class FpFilter(ReviewAgent):
 
     FP_ITER_CAP = 100
 
-    FP_FILTER_TOOLS = NAVIGATION_TOOLS + ["get_subsystem_review_guide", "record_verdict"]
+    FP_FILTER_TOOLS = NAVIGATION_TOOLS + [
+        "get_subsystem_review_guide",
+        "record_verdict",
+    ]
 
     # False-positive filter prompt (runs inside the reviewer's record_finding)
 
@@ -974,12 +991,18 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         if not self.messages:
             # Reset the verdicts file so a re-run in the same sandbox starts clean.
             verdicts_path.unlink(missing_ok=True)
-            self.messages.append(build_system_message(*self.__fp_filter_system_prompt()))
+            self.messages.append(
+                build_system_message(*self.__fp_filter_system_prompt())
+            )
         before = len(self.__load_verdicts(verdicts_path))
-        self.messages.append({
-            "role": "user",
-            "content": self.FP_FILTER_USER_TEMPLATE.format(finding=self.__current_finding),
-        })
+        self.messages.append(
+            {
+                "role": "user",
+                "content": self.FP_FILTER_USER_TEMPLATE.format(
+                    finding=self.__current_finding
+                ),
+            }
+        )
         self.run_agent_loop(
             self.messages,
             force_tool_usage=False,
@@ -997,7 +1020,9 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
     def _tool_record_verdict(
         self, impact: str = "", verdict: str = "", reason: str = "", proof: str = ""
     ) -> dict:
-        return super()._tool_record_verdict(self.__current_finding, impact, verdict, reason, proof)
+        return super()._tool_record_verdict(
+            self.__current_finding, impact, verdict, reason, proof
+        )
 
 
 class Renderer(ReviewAgent):
@@ -1070,15 +1095,12 @@ Render the findings below as an inline review of this patch.
         def line(v: Any) -> bool:
             return isinstance(v, str) and re.fullmatch(r"[CP]\d+", v) is not None
 
-        return (
-            isinstance(value, list)
-            and all(
-                isinstance(e, dict)
-                and str(e.get("finding", "")).strip()
-                and line(e.get("start_line"))
-                and line(e.get("end_line"))
-                for e in value
-            )
+        return isinstance(value, list) and all(
+            isinstance(e, dict)
+            and str(e.get("finding", "")).strip()
+            and line(e.get("start_line"))
+            and line(e.get("end_line"))
+            for e in value
         )
 
     def cleanup(self, text: str) -> Optional[List[Dict[str, Any]]]:
@@ -1089,7 +1111,10 @@ Render the findings below as an inline review of this patch.
 
         messages = [
             build_system_message(*self.__cleanup_system_prompt()),
-            {"role": "user", "content": self.REVIEW_CLEANUP_USER_TEMPLATE.format(review=text)},
+            {
+                "role": "user",
+                "content": self.REVIEW_CLEANUP_USER_TEMPLATE.format(review=text),
+            },
         ]
         return self.complete_until_json(
             messages,
@@ -1171,7 +1196,11 @@ class AiCodeReview(AiReview):
 
     def __max_plan_iterations(self) -> int:
         raw = os.environ.get("PATCHWISE_MAX_PLAN_ITERATIONS")
-        return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.MAX_PLAN_ITERATIONS
+        return (
+            int(raw)
+            if raw and raw.isdigit() and int(raw) > 0
+            else self.MAX_PLAN_ITERATIONS
+        )
 
     def __pregather_critic_docs(self) -> OrderedDict[str, str]:
         gathered: OrderedDict[str, str] = OrderedDict()
@@ -1221,12 +1250,14 @@ class AiCodeReview(AiReview):
                 if context:
                     contexts.append(context)
 
-            out.append({
-                "path": path,
-                "deleted": d.deleted_file,
-                "ranges": ranges,
-                "contexts": contexts,
-            })
+            out.append(
+                {
+                    "path": path,
+                    "deleted": d.deleted_file,
+                    "ranges": ranges,
+                    "contexts": contexts,
+                }
+            )
         return out
 
     def __digest_callers(self, name: str) -> Tuple[List[str], List[str]]:
@@ -1240,22 +1271,23 @@ class AiCodeReview(AiReview):
             return [], []
 
         result = res["result"]
-        callers = sorted({
-            c["function"]
-            for c in result.get("callers", [])
-            if c["function"] != name
-        })
-        wiring = sorted({
-            r["enclosing"]["name"]
-            for r in result.get("references", [])
-            if r.get("enclosing")
-        })
+        callers = sorted(
+            {c["function"] for c in result.get("callers", []) if c["function"] != name}
+        )
+        wiring = sorted(
+            {
+                r["enclosing"]["name"]
+                for r in result.get("references", [])
+                if r.get("enclosing")
+            }
+        )
         return callers, wiring
 
     @cached_property
     def __diff_digest_model(self) -> List[Dict[str, Any]]:
         diffs = [
-            fd for fd in self.__commit_file_diffs
+            fd
+            for fd in self.__commit_file_diffs
             if not fd["deleted"] and fd["path"].endswith((".c", ".h")) and fd["ranges"]
         ]
         # The index stores paths relative to the mounted repo root. Outside tool
@@ -1277,28 +1309,28 @@ class AiCodeReview(AiReview):
 
             ranges = fd["ranges"]
             changed = [
-                c for c in constructs
+                c
+                for c in constructs
                 if any(
                     not (c["end_line"] < lo or c["start_line"] > hi)
                     for lo, hi in ranges
                 )
             ]
             ctx_blob = " ".join(fd["contexts"])
-            census = [
-                c for c in changed
-                if c["name"] not in ctx_blob
-            ]
+            census = [c for c in changed if c["name"] not in ctx_blob]
 
             funcs: List[Dict[str, Any]] = []
             for c in changed:
                 if c["kind"] != "function":
                     continue
                 callers, wiring = self.__digest_callers(c["name"])
-                funcs.append({
-                    "name": c["name"],
-                    "callers": callers,
-                    "wiring": wiring,
-                })
+                funcs.append(
+                    {
+                        "name": c["name"],
+                        "callers": callers,
+                        "wiring": wiring,
+                    }
+                )
             files.append({"path": path, "census": census, "funcs": funcs})
         return files
 
@@ -1307,10 +1339,13 @@ class AiCodeReview(AiReview):
         for f in self.__diff_digest_model:
             lines: List[str] = []
             if f["census"]:
-                lines.append("  other hunk constructs: " + ", ".join(
-                    f"{c['name']} ({c['kind']}, L{c['start_line']}-{c['end_line']})"
-                    for c in f["census"]
-                ))
+                lines.append(
+                    "  other hunk constructs: "
+                    + ", ".join(
+                        f"{c['name']} ({c['kind']}, L{c['start_line']}-{c['end_line']})"
+                        for c in f["census"]
+                    )
+                )
             for fn in f["funcs"]:
                 parts: List[str] = []
                 if fn["callers"]:
@@ -1380,11 +1415,16 @@ class AiCodeReview(AiReview):
             bloat_note = ""
             if round_no > 1 and len(tasks) > BLOAT_THRESHOLD:
                 bloat_note = self.critic.CRITIC_BLOAT_NOTE_TEMPLATE.format(
-                    prev=prev_unit_count, curr=len(tasks),
+                    prev=prev_unit_count,
+                    curr=len(tasks),
                 )
             verdict = self.critic.critique_plan(
-                preloaded_guides, commit_text, tasks, critic_messages,
-                self.__diff_digest_block(), bloat_note=bloat_note,
+                preloaded_guides,
+                commit_text,
+                tasks,
+                critic_messages,
+                self.__diff_digest_block(),
+                bloat_note=bloat_note,
             )
             material = bool(verdict.get("material"))
             feedback = verdict.get("feedback") or []
@@ -1392,8 +1432,9 @@ class AiCodeReview(AiReview):
                 f"[plan] critic round {round_no}: material={material}, "
                 f"{len(feedback)} point(s): {feedback}"
             )
-            events.emit(events.CRITIC, round=round_no, material=material,
-                        feedback=feedback)
+            events.emit(
+                events.CRITIC, round=round_no, material=material, feedback=feedback
+            )
             if not material or not feedback:
                 plan_converged = True
                 break
@@ -1416,9 +1457,7 @@ class AiCodeReview(AiReview):
     # Phase 2: EXECUTION
 
     @staticmethod
-    def __merge_units(
-        tasks: List[Dict[str, Any]], guides: List[str]
-    ) -> Dict[str, Any]:
+    def __merge_units(tasks: List[Dict[str, Any]], guides: List[str]) -> Dict[str, Any]:
         """Collapse all planned units into one combined unit for a single worker."""
         notes = [
             f"{t.get('dimension', '?')}: {t.get('focus', '(unspecified)')}"
@@ -1501,7 +1540,12 @@ class AiCodeReview(AiReview):
             f"{len(dropped)} drop(s)."
         )
         kept_text = "\n\n".join(kept).strip()
-        return (self.format_chat_response(kept_text) if kept_text else ""), len(kept), len(entries), floored
+        return (
+            (self.format_chat_response(kept_text) if kept_text else ""),
+            len(kept),
+            len(entries),
+            floored,
+        )
 
     # output cleanup
 
@@ -1619,11 +1663,7 @@ class AiCodeReview(AiReview):
             gap.clear()
 
         for i, line in enumerate(raw_lines, 1):
-            keep = (
-                i < diff_start
-                or relevant(i)
-                or keep_marker(i, line)
-            )
+            keep = i < diff_start or relevant(i) or keep_marker(i, line)
             if keep:
                 flush_gap()
                 out.append(quote(line))
@@ -1659,10 +1699,14 @@ class AiCodeReview(AiReview):
             return json.dumps(self.__gerrit_comments(findings), indent=2)
 
         if findings is None:
-            self.logger.warning("[cleanup] JSON parse failed; falling back to raw text.")
+            self.logger.warning(
+                "[cleanup] JSON parse failed; falling back to raw text."
+            )
             return text.strip()
 
-        return super().format_chat_response(self.__render_inline_review(findings).strip())
+        return super().format_chat_response(
+            self.__render_inline_review(findings).strip()
+        )
 
     @property
     def output_suffix(self) -> str:
@@ -1778,7 +1822,8 @@ class AiCodeReview(AiReview):
         self.__dump("prompt.md", shared_user)
 
         events.emit(
-            events.RUN_START, pipeline="review",
+            events.RUN_START,
+            pipeline="review",
             target=f"{str(self.commit.hexsha)[:12]} {self.commit.summary}",
             model=self.agent.model,
         )
@@ -1809,7 +1854,9 @@ class AiCodeReview(AiReview):
         worker_ctx = os.environ.get("PATCHWISE_WORKER_CONTEXT_LIMIT")
         if worker_ctx and worker_ctx.isdigit():
             self.reviewer.context_token_limit = int(worker_ctx)
-            self.logger.info(f"[exec] worker context-window limit: {worker_ctx} prompt tokens.")
+            self.logger.info(
+                f"[exec] worker context-window limit: {worker_ctx} prompt tokens."
+            )
 
         # Phase 2: EXECUTION (single combined unit)
         events.emit(events.PHASE, name="execute")
@@ -1862,7 +1909,9 @@ class AiCodeReview(AiReview):
             },
             "peak_prompt_tokens": max(a.peak_prompt_tokens for a in agents),
             "total_time": round(total_time, 2),
-            "time_waiting_for_ai_response": round(total("time_waiting_for_ai_response"), 2),
+            "time_waiting_for_ai_response": round(
+                total("time_waiting_for_ai_response"), 2
+            ),
             "api_retries": total("api_retries"),
             "index_cached": total("index_cached"),
             "index_parsed": total("index_parsed"),
@@ -1873,8 +1922,13 @@ class AiCodeReview(AiReview):
             f"issues_kept={kept_blocks} likely_fps={likely_fps}; "
             f"tokens_used={total('tokens_used')}."
         )
-        events.emit(events.RUN_DONE, summary={
-            "units": len(tasks), "with_findings": len(findings),
-            "issues": kept_blocks, "tokens": total("tokens_used"),
-        })
+        events.emit(
+            events.RUN_DONE,
+            summary={
+                "units": len(tasks),
+                "with_findings": len(findings),
+                "issues": kept_blocks,
+                "tokens": total("tokens_used"),
+            },
+        )
         return final
