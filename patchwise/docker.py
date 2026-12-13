@@ -424,6 +424,10 @@ class DockerManager:
                     elif stream == STDERR:
                         stderr.extend(data)
             finally:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 response = getattr(raw_socket, "_response", None)
                 if response is not None:
                     response.close()
