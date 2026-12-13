@@ -361,11 +361,9 @@ TOOLS = {
         "function": {
             "name": "record_finding",
             "description": (
-                "Record one confirmed review finding immediately, the moment you "
-                "have grounded it in the code. Call this once per finding as you "
-                "work through the review — do NOT wait until the end and do "
-                "NOT batch them. Each call is appended to your findings file, so "
-                "your final message does not need to repeat the findings."
+                "Submit one confirmed review finding as soon as you have grounded "
+                "it in the code. Submit findings individually as you work; do not "
+                "wait until the end or batch them."
             ),
             "parameters": {
                 "type": "object",
@@ -398,22 +396,13 @@ TOOLS = {
         "function": {
             "name": "record_verdict",
             "description": (
-                "Record your verdict on one finding the moment you have judged "
-                "it. Call this once per finding as you work through them in order, "
-                "so each verdict is saved as you go. Each call is appended to your "
-                "verdicts file, so your final message does not need to repeat them."
+                "Record your verdict on the finding you are judging, once you "
+                "have judged it. The verdict and reason go back to the reviewer "
+                "that recorded the finding, so your final message must not repeat."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "finding": {
-                        "type": "string",
-                        "description": (
-                            "The finding you judged, copied faithfully (its "
-                            "location and review comment), so a kept one survives "
-                            "unchanged."
-                        ),
-                    },
                     "impact": {
                         "type": "string",
                         "description": (
@@ -426,21 +415,28 @@ TOOLS = {
                     },
                     "verdict": {
                         "type": "string",
-                        "description": "'keep' or 'drop' (drop = proven false positive).",
+                        "description": (
+                            "'keep', 'drop' (drop = proven false positive), or "
+                            "'revise' (the finding rests on preconditions it has "
+                            "not established; the reviewer must correct or defend it)."
+                        ),
                     },
                     "reason": {
                         "type": "string",
-                        "description": "One line: why the finding stands or is a false positive.",
+                        "description": (
+                            "Your feedback to the reviewer: the concerns and the "
+                            "code they rest on, or the preconditions in doubt, as questions."
+                        ),
                     },
                     "proof": {
                         "type": "string",
                         "description": (
                             "For a drop: the guide rule plus the actual code/contract "
-                            "lines that refute it. Leave empty for a keep."
+                            "lines that refute it. Leave empty otherwise."
                         ),
                     },
                 },
-                "required": ["finding", "impact", "verdict"],
+                "required": ["impact", "verdict", "reason"],
             },
         },
     },

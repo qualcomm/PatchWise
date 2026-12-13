@@ -636,10 +636,33 @@ The Kernel Technical Patterns above catalog common kernel defect classes.
 Report every issue you can ground in the code by calling `record_finding(location,
 finding)` as you confirm it. Where a fix is clear, include it in the finding
 as a short code snippet. Record findings as you go rather than saving them all
-for a final message — a recorded finding is preserved even if the review is cut
-short, and lets you move on without carrying it. Recording a finding does not
-end the review; continue until you have reviewed everything the patch affects.
+for a final message.
+
+Read the result of each `record_finding` call:
+- keep: continue reviewing. Do not record the finding again. Its reason may
+  cite code you have not read; follow it where it bears on the rest of the
+  review.
+- revise: investigate the specific precondition or objection in the feedback
+  using the relevant code or documented contract. If the finding stands,
+  record it again with the evidence answering the feedback. If only a narrower
+  claim is supported, correct the finding and record it again.
+  Abandon it only after checking the relevant code or contract and finding
+  that it refutes the claim or leaves a required precondition unsupported.
+- drop: read the reason and proof, and use what you learned in the rest
+  of the review.
+
+A revision request alone is not evidence that the finding is false. A finding
+left in revise is not reported.
+
+Recording a finding does not end the review; continue until you have
+reviewed everything the patch affects.
 """
+
+    def __init__(self, *args: Any, fp_filter: "FpFilter"):
+        super().__init__(*args)
+        self.fp_filter = fp_filter
+        # The filter's verdict entry for every recorded finding, in order.
+        self.verdicts: List[Dict[str, Any]] = []
 
     def _execution_system_prompt(self, task: Dict[str, Any]) -> tuple[str, ...]:
         assignment = f"{task.get('prose', '(unspecified)')}\n"
@@ -682,27 +705,64 @@ end the review; continue until you have reviewed everything the patch affects.
             label=f"exec:{tid}",
         )
         result = (result or "").strip()
-        # Prefer the findings the reviewer streamed to disk as it worked; fall back
-        # to the returned text only if it recorded nothing via record_finding.
         # TODO: Give a final chance to record findings after budget expires
         recorded = findings_path.read_text().strip() if findings_path.exists() else ""
-        text = recorded or result
         self.logger.info(
             f"[exec] unit {idx}/{n} ({tid}) done "
             f"({len(recorded)} chars recorded, {len(result)} returned)."
         )
-        return idx, task, text
+        return idx, task, recorded
+
+    def _tool_record_finding(
+        self, finding: str, location: str = "", dimension: str = ""
+    ) -> dict:
+        """Record the finding, then have the filter judge it before returning,
+        so its verdict comes back as this call's result."""
+        # TODO: The reviewer waits while the filter judges, and the filter waits
+        # while the reviewer works, so either one's prompt cache can expire
+        # (after 5 minutes on most providers) before its conversation resumes.
+        super()._tool_record_finding(finding, location, dimension)
+        entry = self.fp_filter.judge(location, finding)
+        if self.final_turn and FpFilter._is_revise(entry):
+            # No turn is left to record the revised finding, so it ships as kept.
+            entry["final_turn"] = True
+        self.verdicts.append(entry)
+        if FpFilter._is_revise(entry):
+            return {
+                "ok": True,
+                "verdict": "revise",
+                "feedback": entry["reason"],
+                "note": (
+                    "Not kept yet. Call record_finding again with the finding "
+                    "corrected, or defended with the evidence that answers the feedback."
+                ),
+            }
+        if FpFilter._is_dropped(entry):
+            return {
+                "ok": True,
+                "verdict": "drop",
+                "reason": entry["reason"],
+                "proof": entry["proof"],
+            }
+        if FpFilter._is_kept(entry):
+            return {"ok": True, "verdict": "keep", "reason": entry["reason"]}
+        # A high-impact finding the filter wanted to drop is kept (recall floor).
+        # TODO: Should we ask the reviewer to revise such a finding?
+        return {"ok": True, "verdict": "keep"}
 
 
 class FpFilter(ReviewAgent):
-    """Phase 3 (FILTER): proves-or-drops each finding against the
-    false-positive guide."""
+    """Judges each finding the Reviewer records, one at a time.
+
+    It keeps one conversation and resumes it for every finding, so the code it
+    explored for earlier findings stays in context.
+    """
 
     FP_ITER_CAP = 50
 
     FP_FILTER_TOOLS = NAVIGATION_TOOLS + ["get_subsystem_review_guide", "record_verdict"]
 
-    # Phase 3 (FALSE-POSITIVE FILTER) prompt
+    # False-positive filter prompt (runs inside the reviewer's record_finding)
 
     # TODO: the filter drops grounded design-decision findings as "subjective
     # opinion / no concrete execution path" and thereby loses real bugs. On
@@ -717,47 +777,98 @@ class FpFilter(ReviewAgent):
     FP_FILTER_INSTRUCTIONS = """
 # False-Positive Filter
 
-Judge every finding below and keep it by default. Drop a finding only as a
-proven false positive: read its cited code with `read_file` (or, for a
-historical revision, `bash` with `git show <rev>:<path>`), match it to a
-specific rule in the False Positive Guide below, and show the concrete code
-that refutes it.
+A reviewer is reviewing the patch above. Each finding it records comes to you
+before its `record_finding` call returns, one finding at a time. Your verdict
+and reason are that call's result: the reviewer reads them before it moves on.
+You do **not** rewrite the finding. You only give the reviewer feedback; the
+reviewer revises its own finding.
+
+Judge the finding and keep it by default. Drop a finding only as a proven
+false positive: read its cited code with `read_file` (or, for a historical
+revision, `bash` with `git show <rev>:<path>`), match it to a specific rule in
+the False Positive Guide below, and show the concrete code that refutes it.
+The refuting code must make a step of the finding's own failure sequence
+impossible; name that step.
 
 Keep a defect in the patched code even if caller, concurrent, or legacy code
 might mask it, unless the code proves the failure impossible.
 
-Rate each finding's `impact` — the severity of the defect if it is real:
+Send the finding back with `revise` when its impact rests on preconditions
+the finding has not established: a state, input, or use the defect needs in
+order to occur. Name those preconditions in `reason` and ask whether the code
+or a contract shows they can arise.
+
+Code is reached through its users: its callers and implementations in the
+tree, or, for an interface the patch adds that nothing in the tree uses yet,
+the interface itself. Data from userspace or a remote peer can be anything,
+even when kernel code, hardware or firmware passes it on. Kernel code, local
+hardware and firmware use the code as its contract and design intend, unless
+the code, its documentation, or an erratum shows otherwise. A defect that needs
+them to do otherwise has no impact.
+
+Keep a finding that establishes its preconditions as far as the tree allows;
+more evidence that could exist is not a reason to send it back.
+
+Rate the finding's `impact` — the severity of the defect if it is real:
 - `high`: memory corruption, crash/panic/oops, security hole, data loss,
   deadlock, or a use of uninitialised/freed memory.
 - `medium`: a functional bug that misbehaves under specific conditions.
 - `low`: style, robustness, readability, or comment issues.
 
-Work through the findings one at a time. The moment you have judged one, call
-`record_verdict` for it with:
-- `finding`: the finding's location and review comment, copied faithfully so a
-  kept one survives unchanged,
+When you have judged the finding, call `record_verdict` once with:
 - `impact`: high / medium / low,
-- `verdict`: keep or drop,
-- `reason`: one line on why it stands or is a false positive,
+- `verdict`: keep, drop, or revise,
+- `reason`: your feedback to the reviewer (see below),
 - `proof`: for a drop, the guide rule plus the actual code/contract lines that
-  refute it; empty for a keep.
+  refute it; empty otherwise.
 
-Record exactly one verdict per finding, as you go — do not batch them into the
-final message. A `drop` whose `proof` does not show concrete refuting code is
-kept.
+A `drop` whose `proof` does not show concrete refuting code is kept.
+
+## Feedback to the reviewer
+
+Keep `reason` short and actionable: name the concerns and the code they rest
+on, do not write the analysis.
+
+1. BAD: `drop`, reason "speculative race" — a label, not the code that
+   refutes it.
+   GOOD: `drop`, reason "foo_stop() holds q->lock (foo.c:120) and the IRQ
+   handler takes it before touching q->state (foo.c:88), so the two cannot
+   interleave."
+
+2. BAD: `revise`, reason "please double-check this" — it does not say what is
+   missing.
+   GOOD: `revise`, reason "The race needs foo_irq() to run while foo_stop()
+   clears q->state. foo_stop() is called from foo_remove() (foo.c:210); is
+   the IRQ still registered at that point?"
+
+3. BAD: `revise` on "foo_probe() fails the whole probe when the optional clock
+   is missing" — a design decision, which needs no entry point.
+   GOOD: `keep`, reason "The binding marks the clock optional (foo.yaml:40),
+   so failing the probe without it changes behaviour for existing boards."
+
+4. BAD: `revise` on "foo_ioctl() copies `len` bytes from userspace into the
+   64-byte stack buffer `buf` without checking `len` (foo.c:210). Any process
+   that can open /dev/foo overflows the kernel stack with FOO_IOC_SET." — the
+   ioctl is the entry point, the defect is in it, and the impact is stated.
+   GOOD: `keep`, impact `high`, reason "The ioctl reaches the copy directly
+   and nothing bounds `len`."
 
 ## False Positive Guide
 
 """
 
     FP_FILTER_USER_TEMPLATE = """
-False-positive-filter the findings below for this patch. Record one verdict per
-finding with record_verdict as you work through them.
+Judge the finding below for this patch. Record one verdict with record_verdict.
 
-## Findings to judge
+## Finding to judge
 
-{findings}
+{finding}
 """
+
+    def __init__(self, *args: Any):
+        super().__init__(*args)
+        self.messages: List[dict] = []
+        self.__current_finding = ""
 
     def _fp_filter_system_prompt(self) -> tuple[str, ...]:
         return (
@@ -837,37 +948,46 @@ finding with record_verdict as you work through them.
                 out.append(obj)
         return out
 
-    def judge(self, findings_text: str) -> List[Dict[str, Any]]:
-        """Judge the findings and return the verdicts the filter recorded."""
-        fp_messages = [
-            build_system_message(*self._fp_filter_system_prompt()),
-            {
-                "role": "user",
-                "content": self.FP_FILTER_USER_TEMPLATE.format(findings=findings_text),
-            },
-        ]
-        self.current_label = "fp-filter"
-        # Reset the verdicts file so a re-run in the same sandbox starts clean.
+    @staticmethod
+    def _is_kept(entry: Dict[str, Any]) -> bool:
+        return str(entry.get("verdict", "")).strip().lower() == "keep"
+
+    @staticmethod
+    def _is_revise(entry: Dict[str, Any]) -> bool:
+        """The filter sent the finding back for the reviewer to revise."""
+        return str(entry.get("verdict", "")).strip().lower() == "revise"
+
+    def judge(self, location: str, finding: str) -> Dict[str, Any]:
+        """Judge one finding, resuming the filter's conversation, and return its
+        verdict entry. A judgment that records no verdict keeps the finding."""
         verdicts_path = self.verdicts_path_for("fp-filter")
-        verdicts_path.unlink(missing_ok=True)
+        if not self.messages:
+            # Reset the verdicts file so a re-run in the same sandbox starts clean.
+            verdicts_path.unlink(missing_ok=True)
+            self.messages.append(build_system_message(*self._fp_filter_system_prompt()))
+        before = len(self._load_verdicts(verdicts_path))
+        self.__current_finding = f"{location}\n\n{finding}" if location else finding
+        self.messages.append({
+            "role": "user",
+            "content": self.FP_FILTER_USER_TEMPLATE.format(finding=self.__current_finding),
+        })
         self.run_agent_loop(
-            fp_messages,
+            self.messages,
             force_tool_usage=False,
             max_iterations=self._fp_iter_cap(),
             allowed_tools=self.FP_FILTER_TOOLS,
+            label="fp-filter",
         )
-
-        # Prefer the verdicts streamed via record_verdict; fall back to a JSON
-        # array in the final message only if the model batched them instead.
-        # Note: This is fragile
-        entries = self._load_verdicts(verdicts_path)
+        entries = self._load_verdicts(verdicts_path)[before:]
         if not entries:
-            parsed = self.complete_until_json(
-                fp_messages,
-                validate=lambda v: isinstance(v, list),
-            )
-            entries = [v for v in parsed or [] if isinstance(v, dict)]
-        return entries
+            self.logger.warning("[filter] no verdict recorded; keeping the finding.")
+            return {"finding": self.__current_finding}
+        return entries[-1]
+
+    def _tool_record_verdict(
+        self, impact: str = "", verdict: str = "", reason: str = "", proof: str = ""
+    ) -> dict:
+        return super()._tool_record_verdict(self.__current_finding, impact, verdict, reason, proof)
 
 
 class Renderer(ReviewAgent):
@@ -906,6 +1026,7 @@ code span). The finding is placed after "end_line". For a single-line finding,
 - Write a repeated issue once; at later occurrences, just refer back to it.
 - Line-wrap at 75 columns (never wrap code, tags, or quoted text).
 - Remove internal reasoning and thinking.
+- Keep the production entry point, call chain and impact if present.
 - Keep `[likely false positive]` prefix if present.
 - Keep severity prefixes (`[low]`, `[medium]`, `[high]`) if present; do not add them.
 - Keep the finding concise, simple, and highly readable.
@@ -995,10 +1116,12 @@ class AiCodeReview(AiReview):
                  (_merge_units) that a single reviewer takes as the planner's
                  survey, an incomplete map of what to cover in one pass. It loads
                  the matching subsystem guide(s) itself, then emits free-form,
-                 evidence-bearing findings.
-      3. FILTER— one pass proves-or-drops each finding against the false-positive
-                 guide, emitting the survivors unchanged. A separate cleanup pass
-                 (format_chat_response) renders them into the inline review.
+                 evidence-bearing findings. record_finding hands each finding
+                 to the FpFilter, which proves-or-drops it against the
+                 false-positive guide or sends it back for revision, and
+                 returns its verdict as the tool result.
+      3. RENDER— a cleanup pass (format_chat_response) renders the kept
+                 findings into the inline review.
     """
 
     MAX_PLAN_ITERATIONS = 5
@@ -1016,8 +1139,8 @@ class AiCodeReview(AiReview):
         self.selector = SubsystemSelector(*args)
         self.planner = Planner(*args)
         self.critic = PlanCritic(*args)
-        self.reviewer = Reviewer(*args)
         self.fp_filter = FpFilter(*args)
+        self.reviewer = Reviewer(*args, fp_filter=self.fp_filter)
         self.renderer = Renderer(*args)
 
     @staticmethod
@@ -1321,45 +1444,29 @@ class AiCodeReview(AiReview):
                 results.append((t, text))
         return results
 
-    # Phase 3: FALSE-POSITIVE FILTER
+    # Final review
 
-    def _fp_filter_phase(
-        self, findings: List[Tuple[Dict[str, Any], str]]
+    def _finalize_review(
+        self, entries: List[Dict[str, Any]]
     ) -> Tuple[str, int, int, int]:
-        """Run the filter. Returns
+        """Render the findings the filter kept. Returns
         (final_review, kept_count, issues_before_filter, likely_false_positives).
 
-        The filter judges the findings one at a time and streams a verdict per
-        finding via record_verdict ({finding, impact, verdict, reason, proof}).
-        A finding leaves the review only as a proven false positive that is not
-        high-impact (see `FpFilter._is_dropped`): every unproven drop and every
-        high-impact finding is kept.
+        `entries` holds the filter's verdict on every finding the reviewer
+        recorded, in order. A finding leaves the review as a proven false
+        positive that is not high-impact (see `FpFilter._is_dropped`), or when
+        the filter sent it back for revision while the reviewer still had a
+        turn to record the revised finding.
         """
-        if not findings:
-            self.logger.warning("[filter] no findings to filter.")
-            return "", 0, 0, 0
-        findings_text = "\n\n".join(text for _, text in findings).strip()
-        if not findings_text:
-            self.logger.warning("[filter] no findings to filter.")
-            return "", 0, 0, 0
-        # Issues found before filtering = the '### '-headed finding blocks the
-        # exec phase streamed to findings.md.
-        issues_before = findings_text.count("\n### ") + 1
-        entries = self.fp_filter.judge(findings_text)
         if not entries:
-            # No verdicts at all: keep everything rather than risk dropping a real
-            # defect. The cleanup pass still renders the raw findings.
-            self.logger.warning("[filter] no verdicts recorded; keeping all findings.")
-            final = self.format_chat_response(findings_text)
-            if not final:
-                self.logger.debug("[filter] cleanup found no issues in the raw findings.")
-                return "", 0, 0, 0
-            return final, issues_before, issues_before, 0
-
+            self.logger.warning("[filter] no findings to filter.")
+            return "", 0, 0, 0
         kept: List[str] = []
         dropped: List[Dict[str, Any]] = []
         output_severity = ai_output_severity()
         for e in entries:
+            if FpFilter._is_revise(e) and not e.get("final_turn"):
+                continue  # superseded by the reviewer's revised finding
             if FpFilter._is_dropped(e):
                 dropped.append(e)
                 continue
@@ -1389,7 +1496,7 @@ class AiCodeReview(AiReview):
             f"{len(dropped)} drop(s)."
         )
         kept_text = "\n\n".join(kept).strip()
-        return (self.format_chat_response(kept_text) if kept_text else ""), len(kept), issues_before, floored
+        return (self.format_chat_response(kept_text) if kept_text else ""), len(kept), len(entries), floored
 
     # output cleanup
 
@@ -1648,7 +1755,7 @@ class AiCodeReview(AiReview):
             f.write(json.dumps(existing, indent=2))
 
     def run(self) -> str:
-        """Execute the multi-phase AI code review (plan -> execution -> filter)."""
+        """Execute the multi-phase AI code review (plan -> execution -> render)."""
         t_start = time.monotonic()
         ctx_block = (
             ReviewAgent.ADDITIONAL_CONTEXT_TEMPLATE.format(
@@ -1710,9 +1817,11 @@ class AiCodeReview(AiReview):
             ),
         )
 
-        # Phase 3: FALSE-POSITIVE FILTER -> existing inline-review output.
+        # The filter judged each finding inside record_finding; render the kept ones.
         events.emit(events.PHASE, name="filter")
-        final, kept_blocks, issues_before_filter, likely_fps = self._fp_filter_phase(findings)
+        final, kept_blocks, issues_before_filter, likely_fps = self._finalize_review(
+            self.reviewer.verdicts
+        )
 
         agents = (
             self.agent,

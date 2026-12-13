@@ -117,11 +117,10 @@ def _role(cls, review):
 
 
 @pytest.mark.parametrize("setting", [None, False, True])
-@pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("output_format", ["inline", "gerrit"])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_filter_uses_config_without_changing_verdicts(
-    tmp_path, user_config, setting, streamed, output_format, cleanup_fails
+    tmp_path, user_config, setting, output_format, cleanup_fails
 ):
     user_config.write_text(f"ai:\n  output_format: {output_format}\n")
     if setting is not None:
@@ -154,22 +153,18 @@ def test_filter_uses_config_without_changing_verdicts(
     ]
     review = _review(tmp_path)
     fp_filter = _role(FpFilter, review)
+    fp_filter.messages = []
     renderer = _role(Renderer, review)
-    review.fp_filter = fp_filter
     review.renderer = renderer
     calls = []
+    judging = {}
 
-    def run_agent_loop(*args, **kwargs):
-        if streamed:
-            for entry in entries:
-                assert fp_filter._tool_record_verdict(**entry)["ok"]
+    def run_agent_loop(messages, **kwargs):
+        fp_filter.current_label = kwargs["label"]
+        fields = {k: v for k, v in judging.items() if k != "finding"}
+        assert fp_filter._tool_record_verdict(**fields)["ok"]
 
-    def filter_complete_until_json(messages, **kwargs):
-        calls.append(fp_filter.current_label)
-        assert not streamed
-        return entries
-
-    def cleanup_complete_until_json(messages, **kwargs):
+    def complete_until_json(messages, **kwargs):
         calls.append(renderer.current_label)
         text = "\n\n".join(expected)
         assert text in messages[1]["content"]
@@ -181,9 +176,12 @@ def test_filter_uses_config_without_changing_verdicts(
         ]
 
     fp_filter.run_agent_loop = run_agent_loop
-    fp_filter.complete_until_json = filter_complete_until_json
-    renderer.complete_until_json = cleanup_complete_until_json
-    findings = "\n".join(f"### {entry['finding']}" for entry in entries)
+    renderer.complete_until_json = complete_until_json
+    verdicts = []
+    for entry in entries:
+        judging.clear()
+        judging.update(entry)
+        verdicts.append(fp_filter.judge("", entry["finding"]))
 
     expected = [
         "Low finding.",
@@ -196,9 +194,9 @@ def test_filter_uses_config_without_changing_verdicts(
             f"[{impact}] {text}"
             for impact, text in zip(("low", "medium", "high"), expected[:3])
         ]
-    final, kept, before, floored = review._fp_filter_phase([({}, findings)])
+    final, kept, before, floored = review._finalize_review(verdicts)
 
-    assert calls == (["cleanup"] if streamed else ["fp-filter", "cleanup"])
+    assert calls == ["cleanup"]
     if output_format == "gerrit":
         comments = json.loads(final)
         path = "/PATCHSET_LEVEL" if cleanup_fails else "test.c"
@@ -267,12 +265,9 @@ def test_filter_rejects_invalid_severity_config(
 ):
     user_config.write_text(contents)
     review = _review(tmp_path)
-    review.fp_filter = SimpleNamespace(
-        judge=lambda findings: [{"finding": "Buffer leaks.", "impact": "high"}]
-    )
     review.format_chat_response = lambda text: pytest.fail(
         "Invalid severity config reached the output renderer"
     )
 
     with pytest.raises(ValueError, match=message):
-        review._fp_filter_phase([({}, "### Buffer leaks.")])
+        review._finalize_review([{"finding": "Buffer leaks.", "impact": "high"}])
