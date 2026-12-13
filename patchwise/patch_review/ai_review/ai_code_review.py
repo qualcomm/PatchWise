@@ -112,7 +112,7 @@ The index below lists subsystem-specific review guides with their triggers
 
     # ---- prompt-bundle loaders ---------------------------------------------
 
-    def _load_prompt_bundle(self, docs: List[Dict[str, Any]]) -> str:
+    def __load_prompt_bundle(self, docs: List[Dict[str, Any]]) -> str:
         """Concatenate a list of {name, path} kernel docs into a bundle."""
         bundle = ""
         for doc in docs:
@@ -125,10 +125,10 @@ The index below lists subsystem-specific review guides with their triggers
         return bundle
 
     @property
-    def docs_kernel_path(self) -> Path:
+    def __docs_kernel_path(self) -> Path:
         return self.docker_manager.kernel_dir / self._docs_subdir
 
-    def _touches_devicetree(self) -> bool:
+    def __touches_devicetree(self) -> bool:
         """True when the change touches DT sources or bindings."""
         for path in self.commit.stats.files:
             p = str(path).lower()
@@ -136,7 +136,7 @@ The index below lists subsystem-specific review guides with their triggers
                 return True
         return False
 
-    def get_kernel_coding_style(self) -> str:
+    def __get_kernel_coding_style(self) -> str:
         """Load coding-style guides relevant to this change.
 
         Everything gets the kernel coding style; DT patches also get the
@@ -146,30 +146,30 @@ The index below lists subsystem-specific review guides with their triggers
             {
                 "name": "Kernel Coding Style Guidelines",
                 "path": str(
-                    self.docs_kernel_path / "Documentation/process/coding-style.rst"
+                    self.__docs_kernel_path / "Documentation/process/coding-style.rst"
                 ),
             },
         ]
-        if self._touches_devicetree():
+        if self.__touches_devicetree():
             docs.append(
                 {
                     "name": "Devicetree Coding Style Guidelines",
                     "path": str(
-                        self.docs_kernel_path
+                        self.__docs_kernel_path
                         / "Documentation/devicetree/bindings/dts-coding-style.rst"
                     ),
                 }
             )
-        return self._load_prompt_bundle(docs)
+        return self.__load_prompt_bundle(docs)
 
-    def get_submitting_patches(self) -> str:
+    def __get_submitting_patches(self) -> str:
         """Load the kernel patch-submission conventions (commit message, tags)."""
-        return self._load_prompt_bundle(
+        return self.__load_prompt_bundle(
             [
                 {
                     "name": "Submitting Patches Guidelines",
                     "path": str(
-                        self.docs_kernel_path
+                        self.__docs_kernel_path
                         / "Documentation/process/submitting-patches.rst"
                     ),
                 },
@@ -188,20 +188,20 @@ The index below lists subsystem-specific review guides with their triggers
         the FP filter, which skip the static guides that follow and would
         otherwise share no cacheable prefix at all.
         """
-        return self._date_header() + self._patch_context()
+        return self._date_header() + self.__patch_context()
 
     def _static_guides(self) -> str:
         """The static doc stack, shared by the phases that review against it."""
         return (
-            self.get_submitting_patches()
-            + self.get_kernel_coding_style()
+            self.__get_submitting_patches()
+            + self.__get_kernel_coding_style()
             + get_technical_patterns()
         )
 
     def _date_header(self) -> str:
         return f"\nDate: {datetime.date.today().isoformat()}\n"
 
-    def _patch_context(self) -> str:
+    def __patch_context(self) -> str:
         """Commit message + diff, byte-identical across phases.
 
         Leads every phase's system prompt so the patch under review is a shared
@@ -209,12 +209,12 @@ The index below lists subsystem-specific review guides with their triggers
         unit) instead of being re-sent uncached in each phase's user turn.
         """
         return self.PATCH_CONTEXT_TEMPLATE.format(
-            commit_text=self._label_lines(self.commit_message, "C"),
-            diff=self._label_lines(self.diff, "P"),
+            commit_text=self.__label_lines(self.commit_message, "C"),
+            diff=self.__label_lines(self.diff, "P"),
         )
 
     @staticmethod
-    def _label_lines(text: str, prefix: str) -> str:
+    def __label_lines(text: str, prefix: str) -> str:
         """Return text with every line prefixed `{prefix}{n} | ` (1-based)."""
         return "\n".join(
             f"{prefix}{i} | {line}" for i, line in enumerate(text.split("\n"), 1)
@@ -226,7 +226,7 @@ class SubsystemSelector(ReviewAgent):
 
     SUBSYSTEM_SELECTOR_ITER_CAP = 10
 
-    def _select_subsystem_guides(self) -> set[str]:
+    def select_subsystem_guides(self) -> set[str]:
         """Ask a bash-only agent which subsystem guides apply to this change."""
         changed_files = list(self.commit.stats.files)
         subsystem_index = get_subsystem_index()
@@ -343,7 +343,7 @@ as needed, keeping them disjoint. Output the full updated JSON array in the
 same format as before.
 """
 
-    def _planner_system_prompt(self) -> tuple[str, ...]:
+    def planner_system_prompt(self) -> tuple[str, ...]:
         # The planner only divides the work; it gets no taxonomy, no subsystem
         # index, and no coding-style/patch docs — those would prime it toward a
         # fixed menu of issues. The specifics live with the critic (coverage) and
@@ -355,7 +355,7 @@ same format as before.
             self.PLANNER_INSTRUCTIONS + self.PLANNER_OUTPUT_BLOCK,
         )
 
-    def _revise_plan(
+    def revise_plan(
         self, plan_messages: List[dict], feedback: List[str]
     ) -> Optional[List[Dict[str, Any]]]:
         """Re-invoke the planner (same conversation) to act on critic feedback."""
@@ -502,9 +502,9 @@ tell the planner to split it. Consolidation is a valid outcome — a shorter,
 sharper list is better than a longer duplicative one.
 """
 
-    def _critic_system_prompt(self) -> tuple[str, ...]:
+    def __critic_system_prompt(self) -> tuple[str, ...]:
         # The critic gets get_subsystem_review_guide + read_doc (wired in
-        # _critique_plan) but no code-reading/-search tools: it can load subsystem
+        # critique_plan) but no code-reading/-search tools: it can load subsystem
         # guides and read Documentation/ contracts to judge coverage, but can't go
         # hunting specific bugs in the implementation and feed them back as "gaps"
         # (which collapses the planner's broad analysis angles into one narrow unit
@@ -518,11 +518,11 @@ sharper list is better than a longer duplicative one.
             + self.CRITIC_INSTRUCTIONS,
         )
 
-    def _critic_iter_cap(self) -> int:
+    def __critic_iter_cap(self) -> int:
         raw = os.environ.get("PATCHWISE_CRITIC_ITER_CAP")
         return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.CRITIC_ITER_CAP
 
-    def _critique_plan(
+    def critique_plan(
         self, preloaded_guides: OrderedDict[str, str], commit_text: str,
         tasks: List[Dict[str, Any]], critic_messages: List[dict],
         digest: str, bloat_note: str = "",
@@ -544,10 +544,10 @@ sharper list is better than a longer duplicative one.
             })
         else:
             critic_messages.extend([
-                build_system_message(*self._critic_system_prompt()),
+                build_system_message(*self.__critic_system_prompt()),
                 {
                     "role": "user",
-                    "content": self._render_loaded_refs(preloaded_guides)
+                    "content": self.__render_loaded_refs(preloaded_guides)
                     + self.CRITIC_USER_TEMPLATE.format(
                         plan=json.dumps(tasks, indent=2),
                     )
@@ -555,7 +555,7 @@ sharper list is better than a longer duplicative one.
                 },
             ])
         # The critic gets get_subsystem_review_guide + read_doc (wired in
-        # _critic_system_prompt) plus read_binding and search_docs. It gets no
+        # __critic_system_prompt) plus read_binding and search_docs. It gets no
         # code-reading or search tools (read_file/grep/find_*) and deliberately no
         # `bash` — one `rg` would undo the whole restriction — so it physically
         # cannot hunt specific bugs in the implementation and feed them back as
@@ -569,7 +569,7 @@ sharper list is better than a longer duplicative one.
         self.run_agent_loop(
             critic_messages,
             force_tool_usage=False,
-            max_iterations=self._critic_iter_cap(),
+            max_iterations=self.__critic_iter_cap(),
             allowed_tools=allowed,
         )
         verdict = self.complete_until_json(
@@ -581,7 +581,7 @@ sharper list is better than a longer duplicative one.
         return verdict
 
     @staticmethod
-    def _render_loaded_refs(preloaded_guides: OrderedDict[str, str]) -> str:
+    def __render_loaded_refs(preloaded_guides: OrderedDict[str, str]) -> str:
         if not preloaded_guides:
             return ""
         parts = [
@@ -665,7 +665,7 @@ reviewed everything the patch affects.
         # The filter's verdict entry for every recorded finding, in order.
         self.verdicts: List[Dict[str, Any]] = []
 
-    def _execution_system_prompt(self, task: Dict[str, Any]) -> tuple[str, ...]:
+    def __execution_system_prompt(self, task: Dict[str, Any]) -> tuple[str, ...]:
         assignment = f"{task.get('prose', '(unspecified)')}\n"
         return (
             self._system_prompt_header(),
@@ -678,12 +678,12 @@ reviewed everything the patch affects.
             + assignment,
         )
 
-    def _exec_iter_cap(self) -> int:
+    def __exec_iter_cap(self) -> int:
         """Per-unit iteration cap (env override of EXEC_ITER_CAP)."""
         raw = os.environ.get("PATCHWISE_EXEC_ITER_CAP")
         return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.EXEC_ITER_CAP
 
-    def _run_unit(
+    def run_unit(
         self, idx: int, n: int, task: Dict[str, Any], shared_user: str
     ) -> Tuple[int, Dict[str, Any], str]:
         """Review one unit."""
@@ -695,13 +695,13 @@ reviewed everything the patch affects.
         findings_path = self.findings_path_for(f"exec:{tid}")
         findings_path.unlink(missing_ok=True)
         exec_messages = [
-            build_system_message(*self._execution_system_prompt(task)),
+            build_system_message(*self.__execution_system_prompt(task)),
             {"role": "user", "content": self.EXECUTION_DIRECTIVE + shared_user},
         ]
         result = self.run_agent_loop(
             exec_messages,
             force_tool_usage=True,
-            max_iterations=self._exec_iter_cap(),
+            max_iterations=self.__exec_iter_cap(),
             allowed_tools=self.EXEC_TOOLS,
             label=f"exec:{tid}",
         )
@@ -726,11 +726,11 @@ reviewed everything the patch affects.
         events.emit(events.PHASE, name="filter")
         entry = self.fp_filter.judge(location, finding)
         events.emit(events.PHASE, name="execute")
-        if self.final_turn and FpFilter._is_revise(entry):
+        if self.final_turn and FpFilter.is_revise(entry):
             # No turn is left to record the revised finding, so it ships as kept.
             entry["final_turn"] = True
         self.verdicts.append(entry)
-        if FpFilter._is_revise(entry):
+        if FpFilter.is_revise(entry):
             return {
                 "ok": True,
                 "verdict": "revise",
@@ -740,14 +740,14 @@ reviewed everything the patch affects.
                     "corrected, or defended with the evidence that answers the feedback."
                 ),
             }
-        if FpFilter._is_dropped(entry):
+        if FpFilter.is_dropped(entry):
             return {
                 "ok": True,
                 "verdict": "drop",
                 "reason": entry["reason"],
                 "proof": entry["proof"],
             }
-        if FpFilter._is_kept(entry):
+        if FpFilter.is_kept(entry):
             return {"ok": True, "verdict": "keep", "reason": entry["reason"]}
         # A high-impact finding the filter wanted to drop is kept (recall floor).
         # TODO: Should we ask the reviewer to revise such a finding?
@@ -873,9 +873,9 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         self.messages: List[dict] = []
         self.__current_finding = ""
         # Iterations left across every finding; each judgment spends from it.
-        self._iters_left = self._fp_iter_cap()
+        self._iters_left = self.__fp_iter_cap()
 
-    def _fp_filter_system_prompt(self) -> tuple[str, ...]:
+    def __fp_filter_system_prompt(self) -> tuple[str, ...]:
         return (
             self._system_prompt_header(),
             self.NAV_TOOLS_BLOCK
@@ -883,12 +883,12 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
             + get_false_positive_guide(),
         )
 
-    def _fp_iter_cap(self) -> int:
+    def __fp_iter_cap(self) -> int:
         raw = os.environ.get("PATCHWISE_FP_ITER_CAP")
         return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.FP_ITER_CAP
 
     @staticmethod
-    def _is_proven_drop(entry: Dict[str, Any]) -> bool:
+    def is_proven_drop(entry: Dict[str, Any]) -> bool:
         """A finding is dropped only as a *proven* false positive: the verdict
         says drop AND a concrete proof is given. An unproven drop is kept, so the
         filter cannot silently sink a real defect it merely asserted away — the
@@ -900,7 +900,7 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         return is_drop and len(proof) >= 10  # check too basic but it works
 
     @staticmethod
-    def _impact_is_high(entry: Dict[str, Any]) -> bool:
+    def impact_is_high(entry: Dict[str, Any]) -> bool:
         """Whether this finding counts as high-impact for the recall floor.
 
         High unless the filter *explicitly* rated it `low` or `medium`. A missing,
@@ -909,16 +909,16 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         return str(entry.get("impact", "")).strip().lower() not in ("low", "medium")
 
     @classmethod
-    def _is_dropped(cls, entry: Dict[str, Any]) -> bool:
+    def is_dropped(cls, entry: Dict[str, Any]) -> bool:
         """A finding leaves the review only when it is a proven false positive
         AND its impact is not high.
         """
-        if cls._impact_is_high(entry):
+        if cls.impact_is_high(entry):
             return False
-        return cls._is_proven_drop(entry)
+        return cls.is_proven_drop(entry)
 
     @classmethod
-    def _render_kept(
+    def render_kept(
         cls, entry: Dict[str, Any], *, output_severity: bool = False
     ) -> str:
         """Finding text for a kept entry. A high-impact finding the filter wanted
@@ -926,7 +926,7 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         so the reviewer sees the filter judged it a likely FP (proof is in
         fp_verdicts.json) rather than the floor silently passing it through."""
         text = str(entry.get("finding") or "").strip()
-        if text and cls._is_proven_drop(entry) and cls._impact_is_high(entry):
+        if text and cls.is_proven_drop(entry) and cls.impact_is_high(entry):
             text = f"[likely false positive] {text}"
         impact = str(entry.get("impact", "")).strip().lower()
         if text and output_severity and impact in ("low", "medium", "high"):
@@ -934,7 +934,7 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         return text
 
     @staticmethod
-    def _load_verdicts(path: Path) -> List[Dict[str, Any]]:
+    def __load_verdicts(path: Path) -> List[Dict[str, Any]]:
         """Read the verdicts the filter streamed via record_verdict — one JSON
         object per line. Malformed lines are skipped (a truncated stream still
         yields every complete verdict before it)."""
@@ -954,11 +954,11 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         return out
 
     @staticmethod
-    def _is_kept(entry: Dict[str, Any]) -> bool:
+    def is_kept(entry: Dict[str, Any]) -> bool:
         return str(entry.get("verdict", "")).strip().lower() == "keep"
 
     @staticmethod
-    def _is_revise(entry: Dict[str, Any]) -> bool:
+    def is_revise(entry: Dict[str, Any]) -> bool:
         """The filter sent the finding back for the reviewer to revise."""
         return str(entry.get("verdict", "")).strip().lower() == "revise"
 
@@ -974,8 +974,8 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         if not self.messages:
             # Reset the verdicts file so a re-run in the same sandbox starts clean.
             verdicts_path.unlink(missing_ok=True)
-            self.messages.append(build_system_message(*self._fp_filter_system_prompt()))
-        before = len(self._load_verdicts(verdicts_path))
+            self.messages.append(build_system_message(*self.__fp_filter_system_prompt()))
+        before = len(self.__load_verdicts(verdicts_path))
         self.messages.append({
             "role": "user",
             "content": self.FP_FILTER_USER_TEMPLATE.format(finding=self.__current_finding),
@@ -988,7 +988,7 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
             label="fp-filter",
         )
         self._iters_left -= max(1, self.current_iteration)
-        entries = self._load_verdicts(verdicts_path)[before:]
+        entries = self.__load_verdicts(verdicts_path)[before:]
         if not entries:
             self.logger.warning("[filter] no verdict recorded; keeping the finding.")
             return {"finding": self.__current_finding}
@@ -1053,7 +1053,7 @@ Render the findings below as an inline review of this patch.
 {review}
 """
 
-    def _cleanup_system_prompt(self) -> tuple[str, ...]:
+    def __cleanup_system_prompt(self) -> tuple[str, ...]:
         return (
             self._system_prompt_header(),
             self.REVIEW_CLEANUP_INSTRUCTIONS,
@@ -1061,13 +1061,13 @@ Render the findings below as an inline review of this patch.
 
     # Not all models support response_format unfortunately
     @staticmethod
-    def _valid_cleanup_findings(value: Any) -> bool:
+    def __valid_cleanup_findings(value: Any) -> bool:
         """The cleanup contract: a list of dicts, each with a non-empty `finding`
         and `C<n>`/`P<n>` label `start_line`/`end_line`. Shape is enforced here
         (so a wrong shape re-prompts); the resolved line numbers are the
         renderer's to clamp."""
 
-        def _line(v: Any) -> bool:
+        def line(v: Any) -> bool:
             return isinstance(v, str) and re.fullmatch(r"[CP]\d+", v) is not None
 
         return (
@@ -1075,8 +1075,8 @@ Render the findings below as an inline review of this patch.
             and all(
                 isinstance(e, dict)
                 and str(e.get("finding", "")).strip()
-                and _line(e.get("start_line"))
-                and _line(e.get("end_line"))
+                and line(e.get("start_line"))
+                and line(e.get("end_line"))
                 for e in value
             )
         )
@@ -1088,12 +1088,12 @@ Render the findings below as an inline review of this patch.
         self.current_label = "cleanup"
 
         messages = [
-            build_system_message(*self._cleanup_system_prompt()),
+            build_system_message(*self.__cleanup_system_prompt()),
             {"role": "user", "content": self.REVIEW_CLEANUP_USER_TEMPLATE.format(review=text)},
         ]
         return self.complete_until_json(
             messages,
-            validate=self._valid_cleanup_findings,
+            validate=self.__valid_cleanup_findings,
             corrective=(
                 "Your response was not a JSON array of findings, each an object "
                 'with a non-empty "finding" and "start_line"/"end_line" labels '
@@ -1123,7 +1123,7 @@ class AiCodeReview(AiReview):
                  the plan: it adds a unit for any missed defect class or uncovered
                  subsystem concern.
       2. EXEC  — the planned angles are folded into one combined unit
-                 (_merge_units) that a single reviewer takes as the planner's
+                 (__merge_units) that a single reviewer takes as the planner's
                  survey, an incomplete map of what to cover in one pass. It loads
                  the matching subsystem guide(s) itself, then emits free-form,
                  evidence-bearing findings. record_finding hands each finding
@@ -1154,15 +1154,9 @@ class AiCodeReview(AiReview):
         self.reviewer = Reviewer(*args, fp_filter=self.fp_filter)
         self.renderer = Renderer(*args)
 
-    @staticmethod
-    def _reported_issue_count(text: str) -> Optional[int]:
-        """The filter's self-reported `ISSUES: N` count, or None if absent."""
-        matches = re.findall(r"(?im)^\s*ISSUES:\s*(\d+)\s*$", text or "")
-        return int(matches[-1]) if matches else None
-
     # Phase 1: PLAN
 
-    def _normalize_tasks(self, tasks: Any) -> List[Dict[str, Any]]:
+    def __normalize_tasks(self, tasks: Any) -> List[Dict[str, Any]]:
         """Normalize the final unit list (assign ids, drop non-dict entries)."""
         norm: List[Dict[str, Any]] = []
         if isinstance(tasks, list):
@@ -1175,13 +1169,13 @@ class AiCodeReview(AiReview):
             raise RuntimeError("No tasks returned by planner.")
         return norm
 
-    def _max_plan_iterations(self) -> int:
+    def __max_plan_iterations(self) -> int:
         raw = os.environ.get("PATCHWISE_MAX_PLAN_ITERATIONS")
         return int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.MAX_PLAN_ITERATIONS
 
-    def _pregather_critic_docs(self) -> OrderedDict[str, str]:
+    def __pregather_critic_docs(self) -> OrderedDict[str, str]:
         gathered: OrderedDict[str, str] = OrderedDict()
-        for guide_file in self.selector._select_subsystem_guides():
+        for guide_file in self.selector.select_subsystem_guides():
             content = _load_subsystem_guide(guide_file)
             if content:
                 gathered[guide_file] = content
@@ -1196,7 +1190,7 @@ class AiCodeReview(AiReview):
         return gathered
 
     @cached_property
-    def _commit_file_diffs(self) -> List[Dict[str, Any]]:
+    def __commit_file_diffs(self) -> List[Dict[str, Any]]:
         if not self.commit.parents:
             return []
 
@@ -1235,7 +1229,7 @@ class AiCodeReview(AiReview):
             })
         return out
 
-    def _digest_callers(self, name: str) -> Tuple[List[str], List[str]]:
+    def __digest_callers(self, name: str) -> Tuple[List[str], List[str]]:
         if len(name) < 4:
             return [], []
         try:
@@ -1259,9 +1253,9 @@ class AiCodeReview(AiReview):
         return callers, wiring
 
     @cached_property
-    def _diff_digest_model(self) -> List[Dict[str, Any]]:
+    def __diff_digest_model(self) -> List[Dict[str, Any]]:
         diffs = [
-            fd for fd in self._commit_file_diffs
+            fd for fd in self.__commit_file_diffs
             if not fd["deleted"] and fd["path"].endswith((".c", ".h")) and fd["ranges"]
         ]
         # The index stores paths relative to the mounted repo root. Outside tool
@@ -1299,7 +1293,7 @@ class AiCodeReview(AiReview):
             for c in changed:
                 if c["kind"] != "function":
                     continue
-                callers, wiring = self._digest_callers(c["name"])
+                callers, wiring = self.__digest_callers(c["name"])
                 funcs.append({
                     "name": c["name"],
                     "callers": callers,
@@ -1308,9 +1302,9 @@ class AiCodeReview(AiReview):
             files.append({"path": path, "census": census, "funcs": funcs})
         return files
 
-    def _diff_digest_block(self) -> str:
+    def __diff_digest_block(self) -> str:
         file_blocks: List[str] = []
-        for f in self._diff_digest_model:
+        for f in self.__diff_digest_model:
             lines: List[str] = []
             if f["census"]:
                 lines.append("  other hunk constructs: " + ", ".join(
@@ -1338,7 +1332,7 @@ class AiCodeReview(AiReview):
             + "\n"
         )
 
-    def _plan_phase(
+    def __plan_phase(
         self, shared_user: str, commit_text: str
     ) -> Tuple[List[Dict[str, Any]], int, bool, List[str]]:
         # Planner: split the diff into units, with no taxonomy/subsystem priors.
@@ -1346,8 +1340,8 @@ class AiCodeReview(AiReview):
         # plan in light of the critic's feedback (planner -> critic -> planner).
         self.planner.current_label = "planner"
         plan_messages = [
-            build_system_message(*self.planner._planner_system_prompt()),
-            {"role": "user", "content": shared_user + self._diff_digest_block()},
+            build_system_message(*self.planner.planner_system_prompt()),
+            {"role": "user", "content": shared_user + self.__diff_digest_block()},
         ]
         self.planner.run_agent_loop(
             plan_messages,
@@ -1363,7 +1357,7 @@ class AiCodeReview(AiReview):
         self.logger.debug(f"[plan] planner proposed {len(tasks)} unit(s).")
         events.emit(events.PLAN, tasks=tasks)
 
-        preloaded_guides = self._pregather_critic_docs()
+        preloaded_guides = self.__pregather_critic_docs()
         critic_messages: List[dict] = []
 
         # Critic critiques; planner revises. Repeat until the critic has no
@@ -1379,7 +1373,7 @@ class AiCodeReview(AiReview):
         # allowed round without the critic ever going quiet (cap hit).
         plan_converged = False
         prev_unit_count = len(tasks)
-        for round_no in range(1, self._max_plan_iterations() + 1):
+        for round_no in range(1, self.__max_plan_iterations() + 1):
             plan_rounds = round_no
             self.critic.current_label = f"critic:r{round_no}"
             events.emit(events.PHASE, name="critique")
@@ -1388,9 +1382,9 @@ class AiCodeReview(AiReview):
                 bloat_note = self.critic.CRITIC_BLOAT_NOTE_TEMPLATE.format(
                     prev=prev_unit_count, curr=len(tasks),
                 )
-            verdict = self.critic._critique_plan(
+            verdict = self.critic.critique_plan(
                 preloaded_guides, commit_text, tasks, critic_messages,
-                self._diff_digest_block(), bloat_note=bloat_note,
+                self.__diff_digest_block(), bloat_note=bloat_note,
             )
             material = bool(verdict.get("material"))
             feedback = verdict.get("feedback") or []
@@ -1407,7 +1401,7 @@ class AiCodeReview(AiReview):
             self.planner.current_label = f"planner:r{round_no}"
             events.emit(events.PHASE, name="plan")
             before = len(tasks)
-            revised = self.planner._revise_plan(plan_messages, feedback)
+            revised = self.planner.revise_plan(plan_messages, feedback)
             if revised:
                 tasks = revised
             self.logger.info(
@@ -1415,14 +1409,14 @@ class AiCodeReview(AiReview):
             )
             prev_unit_count = before
 
-        final = self._normalize_tasks(tasks)
+        final = self.__normalize_tasks(tasks)
         events.emit(events.PLAN, tasks=final)
         return final, plan_rounds, plan_converged, list(preloaded_guides)
 
     # Phase 2: EXECUTION
 
     @staticmethod
-    def _merge_units(
+    def __merge_units(
         tasks: List[Dict[str, Any]], guides: List[str]
     ) -> Dict[str, Any]:
         """Collapse all planned units into one combined unit for a single worker."""
@@ -1435,7 +1429,7 @@ class AiCodeReview(AiReview):
         prose = "\n".join(f"{i}. {note}" for i, note in enumerate(notes, 1))
         return {"id": "t1", "prose": prose, "source": "merged"}
 
-    def _execution_phase(
+    def __execution_phase(
         self, tasks: List[Dict[str, Any]], shared_user: str
     ) -> List[Tuple[Dict[str, Any], str]]:
         n = len(tasks)
@@ -1447,7 +1441,7 @@ class AiCodeReview(AiReview):
         results: List[Tuple[Dict[str, Any], str]] = []
         for idx, task in enumerate(tasks, 1):
             try:
-                _, t, text = self.reviewer._run_unit(idx, n, task, shared_user)
+                _, t, text = self.reviewer.run_unit(idx, n, task, shared_user)
             except Exception as e:
                 self.logger.error(f"[exec] unit {idx} raised: {e}")
                 continue
@@ -1457,7 +1451,7 @@ class AiCodeReview(AiReview):
 
     # Final review
 
-    def _finalize_review(
+    def __finalize_review(
         self, entries: List[Dict[str, Any]]
     ) -> Tuple[str, int, int, int]:
         """Render the findings the filter kept. Returns
@@ -1465,7 +1459,7 @@ class AiCodeReview(AiReview):
 
         `entries` holds the filter's verdict on every finding the reviewer
         recorded, in order. A finding leaves the review as a proven false
-        positive that is not high-impact (see `FpFilter._is_dropped`), or when
+        positive that is not high-impact (see `FpFilter.is_dropped`), or when
         the filter sent it back for revision while the reviewer still had a
         turn to record the revised finding.
         """
@@ -1476,16 +1470,16 @@ class AiCodeReview(AiReview):
         dropped: List[Dict[str, Any]] = []
         output_severity = ai_output_severity()
         for e in entries:
-            if FpFilter._is_revise(e) and not e.get("final_turn"):
+            if FpFilter.is_revise(e) and not e.get("final_turn"):
                 continue  # superseded by the reviewer's revised finding
-            if FpFilter._is_dropped(e):
+            if FpFilter.is_dropped(e):
                 dropped.append(e)
                 continue
-            text = FpFilter._render_kept(e, output_severity=output_severity)
+            text = FpFilter.render_kept(e, output_severity=output_severity)
             if text:
                 kept.append(text)
 
-        self._dump(
+        self.__dump(
             "fp_verdicts.json",
             json.dumps(
                 {"findings_in": len(entries), "kept": len(kept), "verdicts": entries},
@@ -1495,7 +1489,7 @@ class AiCodeReview(AiReview):
         floored = sum(
             1
             for e in entries
-            if FpFilter._impact_is_high(e) and FpFilter._is_proven_drop(e)
+            if FpFilter.impact_is_high(e) and FpFilter.is_proven_drop(e)
         )
         if floored:
             self.logger.info(
@@ -1512,17 +1506,17 @@ class AiCodeReview(AiReview):
     # output cleanup
 
     @cached_property
-    def _numbered_source(self) -> str:
+    def __numbered_source(self) -> str:
         """Commit message and diff joined as the single source the inline
-        renderer reads; `_source_line` maps a cleanup label onto its lines."""
+        renderer reads; `__source_line` maps a cleanup label onto its lines."""
         return f"{self.commit_message}\n\n{self.diff}"
 
-    def _source_line(self, label: str) -> int:
-        """Map a `C<n>`/`P<n>` label to its 1-based `_numbered_source` line."""
+    def __source_line(self, label: str) -> int:
+        """Map a `C<n>`/`P<n>` label to its 1-based `__numbered_source` line."""
         n = int(label[1:])
         if label[0] == "C":
             return n
-        return self._diff_start_line(self.commit_message) - 1 + n
+        return self.__diff_start_line(self.commit_message) - 1 + n
 
     # The only diff lines that locate a finding: `diff --git` names the file,
     # `@@` names the hunk. Both sit at column 0 in git's unified-diff output,
@@ -1537,18 +1531,18 @@ class AiCodeReview(AiReview):
     _MAX_COLLAPSE_GAP = 10
 
     @classmethod
-    def _is_diff_marker(cls, line: str) -> bool:
+    def __is_diff_marker(cls, line: str) -> bool:
         """Whether `line` is a file (`diff --git`) or hunk (`@@`) header."""
         return line.startswith(cls._DIFF_MARKER_PREFIXES)
 
     @staticmethod
-    def _diff_start_line(commit_message: str) -> int:
+    def __diff_start_line(commit_message: str) -> int:
         """Return the 1-based first diff line after commit text and separator."""
         return commit_message.count("\n") + 3
 
-    def _render_inline_review(self, findings: list) -> str:
+    def __render_inline_review(self, findings: list) -> str:
         """Render findings after their ranges and collapse unrelated diff lines."""
-        raw_lines = self._numbered_source.split("\n")
+        raw_lines = self.__numbered_source.split("\n")
 
         line_count = len(raw_lines)
         by_end: dict[int, list[str]] = defaultdict(list)
@@ -1601,14 +1595,14 @@ class AiCodeReview(AiReview):
 
         def keep_marker(i: int, line: str) -> bool:
             """A marker survives only when its file/hunk section has a finding."""
-            if not self._is_diff_marker(line):
+            if not self.__is_diff_marker(line):
                 return False
             if line.startswith("@@"):
                 return hunk_of[i] in hunk_has_finding
             return file_of[i] in file_has_finding
 
         out: list[str] = []
-        diff_start = self._diff_start_line(self.commit_message)
+        diff_start = self.__diff_start_line(self.commit_message)
 
         def quote(line: str) -> str:
             return f"> {line}" if line else ">"
@@ -1650,8 +1644,8 @@ class AiCodeReview(AiReview):
             findings = [
                 dict(
                     e,
-                    start_line=self._source_line(e["start_line"]),
-                    end_line=self._source_line(e["end_line"]),
+                    start_line=self.__source_line(e["start_line"]),
+                    end_line=self.__source_line(e["end_line"]),
                 )
                 for e in findings
             ]
@@ -1662,20 +1656,20 @@ class AiCodeReview(AiReview):
                     "[cleanup] JSON parse failed; posting the review patchset-level."
                 )
                 findings = [{"finding": text, "end_line": 0}]
-            return json.dumps(self._gerrit_comments(findings), indent=2)
+            return json.dumps(self.__gerrit_comments(findings), indent=2)
 
         if findings is None:
             self.logger.warning("[cleanup] JSON parse failed; falling back to raw text.")
             return text.strip()
 
-        return super().format_chat_response(self._render_inline_review(findings).strip())
+        return super().format_chat_response(self.__render_inline_review(findings).strip())
 
     @property
     def output_suffix(self) -> str:
         return "json" if ai_output_format() == "gerrit" else "txt"
 
     @staticmethod
-    def _diff_path(header: str) -> str:
+    def __diff_path(header: str) -> str:
         """The new path from `diff --git a/<old> b/<new>`. Git C-quotes paths
         with unusual characters (`"b/\\303\\251.txt"`)."""
         if header.endswith('"'):
@@ -1683,7 +1677,7 @@ class AiCodeReview(AiReview):
             return ast.literal_eval("b" + quoted).decode()[2:]
         return header.rsplit(" b/", 1)[-1]
 
-    def _gerrit_anchors(self) -> list[tuple[str, dict]]:
+    def __gerrit_anchors(self) -> list[tuple[str, dict]]:
         """Map each numbered-source line (0-based) to a Gerrit (path,
         CommentInput) anchor, per the REST API's CommentInput entity.
 
@@ -1691,10 +1685,10 @@ class AiCodeReview(AiReview):
         generates above the message (MagicFile.createCommitMessageHeader: one
         line per parent, Author, AuthorDate, Commit, CommitDate, blank). File
         and hunk headers get a file comment; anything else is patchset-level."""
-        raw_lines = self._numbered_source.split("\n")
+        raw_lines = self.__numbered_source.split("\n")
         anchors: list[tuple[str, dict]] = [("/PATCHSET_LEVEL", {})] * len(raw_lines)
         header = len(self.commit.parents) + 5
-        diff_start = self._diff_start_line(self.commit_message) - 1
+        diff_start = self.__diff_start_line(self.commit_message) - 1
         for i in range(diff_start - 1):
             anchors[i] = ("/COMMIT_MSG", {"line": header + i + 1})
         path, in_hunk, old, new = None, False, 0, 0
@@ -1702,7 +1696,7 @@ class AiCodeReview(AiReview):
             line = raw_lines[i]
             hunk = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
             if line.startswith("diff --git"):
-                path, in_hunk = self._diff_path(line), False
+                path, in_hunk = self.__diff_path(line), False
             elif hunk:
                 in_hunk, old, new = True, int(hunk.group(1)), int(hunk.group(2))
             if path is None:
@@ -1721,11 +1715,11 @@ class AiCodeReview(AiReview):
                 old, new = old + 1, new + 1
         return anchors
 
-    def _gerrit_comments(self, findings: list) -> dict[str, list[dict]]:
+    def __gerrit_comments(self, findings: list) -> dict[str, list[dict]]:
         """Findings as a Gerrit ReviewInput `comments` map (path -> list of
         CommentInput), each anchored at its end line as the inline review
         places it. An out-of-range line becomes a patchset-level comment."""
-        anchors = self._gerrit_anchors()
+        anchors = self.__gerrit_anchors()
         comments: dict[str, list[dict]] = defaultdict(list)
         for e in findings:
             end = e["end_line"]
@@ -1741,13 +1735,13 @@ class AiCodeReview(AiReview):
 
     _SUBDIR = "ai_code_review"
 
-    def _dump(self, name: str, content: str) -> None:
+    def __dump(self, name: str, content: str) -> None:
         path = SANDBOX_PATH / self._SUBDIR
         path.mkdir(parents=True, exist_ok=True)
         with open(path / name, "w") as f:
             f.write(content)
 
-    def _append_observability(self, entry: dict) -> None:
+    def __append_observability(self, entry: dict) -> None:
         path = SANDBOX_PATH / self._SUBDIR
         path.mkdir(parents=True, exist_ok=True)
         obs_path = path / "observability.json"
@@ -1781,7 +1775,7 @@ class AiCodeReview(AiReview):
             + ctx_block
         )
         shared_user = additional_context
-        self._dump("prompt.md", shared_user)
+        self.__dump("prompt.md", shared_user)
 
         events.emit(
             events.RUN_START, pipeline="review",
@@ -1791,10 +1785,10 @@ class AiCodeReview(AiReview):
 
         # Phase 1: PLAN (planner splits, critic refines with taxonomy + guides).
         events.emit(events.PHASE, name="plan")
-        tasks, plan_rounds, plan_converged, guides = self._plan_phase(
+        tasks, plan_rounds, plan_converged, guides = self.__plan_phase(
             shared_user, self.commit_message
         )
-        self._dump("plan.json", json.dumps(tasks, indent=2))
+        self.__dump("plan.json", json.dumps(tasks, indent=2))
         # Count the dimensions in the final plan before they are merged into the
         # single execution unit below (else len(tasks) would always read 1).
         planned_dimensions = len(tasks)
@@ -1805,7 +1799,7 @@ class AiCodeReview(AiReview):
         # design, not an option — fanning out one reviewer per unit fragments
         # the review and multiplies tokens for no recall gain.
         if tasks:
-            tasks = [self._merge_units(tasks, guides)]
+            tasks = [self.__merge_units(tasks, guides)]
             self.logger.debug("[plan] collapsed to 1 combined execution unit.")
 
         # Context-window guard: bound the worker's per-request INPUT size so it
@@ -1819,8 +1813,8 @@ class AiCodeReview(AiReview):
 
         # Phase 2: EXECUTION (single combined unit)
         events.emit(events.PHASE, name="execute")
-        findings = self._execution_phase(tasks, shared_user)
-        self._dump(
+        findings = self.__execution_phase(tasks, shared_user)
+        self.__dump(
             "findings.md",
             "\n\n".join(
                 f"### unit {t.get('id', '?')}: {t.get('prose', '(unnamed)')}\n\n{text}"
@@ -1830,7 +1824,7 @@ class AiCodeReview(AiReview):
 
         # The filter judged each finding inside record_finding; render the kept ones.
         events.emit(events.PHASE, name="filter")
-        final, kept_blocks, issues_before_filter, likely_fps = self._finalize_review(
+        final, kept_blocks, issues_before_filter, likely_fps = self.__finalize_review(
             self.reviewer.verdicts
         )
 
@@ -1873,7 +1867,7 @@ class AiCodeReview(AiReview):
             "index_cached": total("index_cached"),
             "index_parsed": total("index_parsed"),
         }
-        self._append_observability(observability)
+        self.__append_observability(observability)
         self.logger.info(
             f"[review] tasks={len(tasks)} issues_before={issues_before_filter} "
             f"issues_kept={kept_blocks} likely_fps={likely_fps}; "
