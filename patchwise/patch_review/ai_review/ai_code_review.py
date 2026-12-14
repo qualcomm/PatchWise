@@ -20,7 +20,7 @@ from patchwise.patch_review.ai_review.review_prompts import (
     get_subsystem_index,
     get_technical_patterns,
 )
-from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS
+from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS, TOOLS
 from patchwise.patch_review.decorators import register_llm_review, register_long_review
 
 from patchwise.patch_review.ai_review.ai_review import AiReview
@@ -101,6 +101,36 @@ Use the file paths from tool results as `file=` hints to disambiguate symbols. P
 exec each call — chain steps with `&&`; `cwd` defaults to the kernel root).
 Reach for it when no navigation tool fits.
 """
+
+    REVIEW_TOOLS = NAVIGATION_TOOLS + [
+        "get_subsystem_review_guide",
+        "record_finding",
+        "record_verdict",
+    ]
+
+    TOOL_ACCESS_TEMPLATE = """
+## Tool access
+
+The request lists many tools. You may only use:
+{names}
+
+Any other tool is blocked and returns an error.
+"""
+
+    NO_TOOL_ACCESS_BLOCK = """
+## Tool access
+
+The request lists tools, but you may not call any of them. Any tool use is blocked and returns an error.
+"""
+
+    @classmethod
+    def _tool_access_block(cls, allowed: List[str]) -> str:
+        """The per-role tool rule. It differs per role, so it belongs after the
+        prompt prefix the roles share."""
+        if not allowed:
+            return cls.NO_TOOL_ACCESS_BLOCK
+        names = "\n- ".join(f"`{TOOLS[k]['function']['name']}`" for k in allowed)
+        return cls.TOOL_ACCESS_TEMPLATE.format(names=names)
 
     SUBSYSTEM_INDEX_BLOCK = """
 ## Subsystem Review Guides
@@ -294,6 +324,9 @@ class SubsystemSelector(ReviewAgent):
 class Planner(ReviewAgent):
     """Phase 1 (PLAN): splits the diff into analysis dimensions."""
 
+    # overrides
+    all_tools = ReviewAgent.REVIEW_TOOLS
+
     # Phase 1 (PLAN): planner
 
     PLANNER_INSTRUCTIONS = """
@@ -352,7 +385,9 @@ same format as before.
         # goal.
         return (
             self._system_prompt_header(),
-            self.PLANNER_INSTRUCTIONS + self.PLANNER_OUTPUT_BLOCK,
+            self.PLANNER_INSTRUCTIONS
+            + self.PLANNER_OUTPUT_BLOCK
+            + self._tool_access_block([]),
         )
 
     def revise_plan(
@@ -389,6 +424,16 @@ class PlanCritic(ReviewAgent):
     """Phase 1 (PLAN): critiques the planner's work-list."""
 
     CRITIC_ITER_CAP = 10
+
+    # overrides
+    all_tools = ReviewAgent.REVIEW_TOOLS
+
+    CRITIC_TOOLS = [
+        "get_subsystem_review_guide",
+        "read_doc",
+        "read_binding",
+        "search_docs",
+    ]
 
     # Phase 1 (PLAN): critic
 
@@ -507,8 +552,7 @@ sharper list is better than a longer duplicative one.
 """
 
     def __critic_system_prompt(self) -> tuple[str, ...]:
-        # The critic gets get_subsystem_review_guide + read_doc (wired in
-        # critique_plan) but no code-reading/-search tools: it can load subsystem
+        # The critic gets no code-reading/-search tools: it can load subsystem
         # guides and read Documentation/ contracts to judge coverage, but can't go
         # hunting specific bugs in the implementation and feed them back as "gaps"
         # (which collapses the planner's broad analysis angles into one narrow unit
@@ -519,7 +563,8 @@ sharper list is better than a longer duplicative one.
             self._static_guides(),
             self.SUBSYSTEM_INDEX_BLOCK
             + get_subsystem_index()
-            + self.CRITIC_INSTRUCTIONS,
+            + self.CRITIC_INSTRUCTIONS
+            + self._tool_access_block(self.CRITIC_TOOLS),
         )
 
     def __critic_iter_cap(self) -> int:
@@ -568,23 +613,11 @@ sharper list is better than a longer duplicative one.
                     },
                 ]
             )
-        # The critic gets get_subsystem_review_guide + read_doc (wired in
-        # __critic_system_prompt) plus read_binding and search_docs. It gets no
-        # code-reading or search tools (read_file/grep/find_*) and deliberately no
-        # `bash` — one `rg` would undo the whole restriction — so it physically
-        # cannot hunt specific bugs in the implementation and feed them back as
-        # "gaps": its job is coverage and scoping, not bug-finding.
-        allowed = [
-            "get_subsystem_review_guide",
-            "read_doc",
-            "read_binding",
-            "search_docs",
-        ]
         self.run_agent_loop(
             critic_messages,
             force_tool_usage=False,
             max_iterations=self.__critic_iter_cap(),
-            allowed_tools=allowed,
+            allowed_tools=self.CRITIC_TOOLS,
         )
         verdict = self.complete_until_json(
             critic_messages,
@@ -608,6 +641,9 @@ class Reviewer(ReviewAgent):
     """Phase 2 (EXECUTION): reviews the patch and records its findings."""
 
     EXEC_ITER_CAP = 100
+
+    # overrides
+    all_tools = ReviewAgent.REVIEW_TOOLS
 
     # Reviewer loads guides and streams findings; the filter records verdicts.
     EXEC_TOOLS = NAVIGATION_TOOLS + [
@@ -685,6 +721,7 @@ reviewed everything the patch affects.
             self.SUBSYSTEM_INDEX_BLOCK
             + get_subsystem_index()
             + self.NAV_TOOLS_BLOCK
+            + self._tool_access_block(self.EXEC_TOOLS)
             + self.EXECUTION_INSTRUCTIONS
             + self.EXECUTION_METHOD_BLOCK
             + assignment,
@@ -776,6 +813,9 @@ class FpFilter(ReviewAgent):
     """
 
     FP_ITER_CAP = 100
+
+    # overrides
+    all_tools = ReviewAgent.REVIEW_TOOLS
 
     FP_FILTER_TOOLS = NAVIGATION_TOOLS + [
         "get_subsystem_review_guide",
@@ -896,6 +936,7 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         return (
             self._system_prompt_header(),
             self.NAV_TOOLS_BLOCK
+            + self._tool_access_block(self.FP_FILTER_TOOLS)
             + self.FP_FILTER_INSTRUCTIONS
             + get_false_positive_guide(),
         )

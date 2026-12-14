@@ -89,6 +89,10 @@ class Agent:
     reasoning_effort: Optional[str] = None
     extra_headers: Optional[dict[str, str]] = None
     docs_dir: Optional[str] = None
+    # TOOLS ids that every request sends, when set.
+    # All phases share this - different tools in each phase breaks the
+    # prompt prefix across phases and causes token cache misses.
+    all_tools: Optional[Sequence[str]] = None
 
     @classmethod
     def get_logger(cls) -> logging.Logger:
@@ -110,6 +114,7 @@ class Agent:
         self.enable_edit_tools = enable_edit_tools
         self.seen_files: Set[str] = set()
         self.tool_ids: Dict[str, str] = {}
+        self.allowed_tool_ids: Set[str] = set()
 
         # Connect to the Redis ts-cache and set up the host-side index
         blocklist = parse_config().get("indexing", {}).get("blocklist") or []
@@ -326,14 +331,16 @@ class Agent:
             max_iterations: Per-call iteration cap (defaults to AGENT_MAX_ITERATIONS).
                 The multi-phase review uses smaller caps for plan/critic/filter
                 loops than for execution subagents.
-            use_tools: When False, run without any tools (a single completion
-                from the prompt). The planner uses this so it divides the work
-                from the diff alone rather than investigating.
+            use_tools: When False, no tool may be called (a single completion
+                from the prompt; `all_tools` are still sent, with
+                tool_choice "none"). The planner uses this so it divides the
+                work from the diff alone rather than investigating.
             allowed_tools: The TOOLS ids this loop may use (when use_tools is
-                True), NAVIGATION_TOOLS by default; empty means no tools. E.g. the
-                plan critic is given only `get_subsystem_review_guide` (to load
-                guides for coverage) while the code-navigation tools are withheld
-                so it can't go hunting specific bugs.
+                True), NAVIGATION_TOOLS by default; empty means no tools. The
+                dispatcher blocks a call to any other tool. E.g. the plan critic
+                is given only `get_subsystem_review_guide` (to load guides for
+                coverage) while the code-navigation tools are withheld so it
+                can't go hunting specific bugs.
             label: Phase/subtask label for tool-call logging. Defaults to the
                 current instance `current_label` if not given.
 
@@ -345,9 +352,11 @@ class Agent:
             self.current_label = label
         self.current_iteration = 0
 
-        tools = self.get_tools(allowed_tools) if use_tools else None
-        # Without tools the first reply is final
-        max_iters = (max_iterations or AGENT_MAX_ITERATIONS) if tools else 1
+        tools = self.get_tools(allowed_tools if use_tools else [])
+        # Without a tool to call the first reply is final
+        max_iters = (
+            (max_iterations or AGENT_MAX_ITERATIONS) if self.allowed_tool_ids else 1
+        )
 
         completion_kwargs: dict = {
             "messages": messages,
@@ -358,9 +367,12 @@ class Agent:
         if tools:
             completion_kwargs["tools"] = tools
             # Force tool usage to get additional context on the first iteration
-            completion_kwargs["tool_choice"] = (
-                "required" if force_tool_usage else "auto"
-            )
+            if not self.allowed_tool_ids:
+                completion_kwargs["tool_choice"] = "none"
+            elif force_tool_usage:
+                completion_kwargs["tool_choice"] = "required"
+            else:
+                completion_kwargs["tool_choice"] = "auto"
             completion_kwargs["allowed_openai_params"] = ["tools", "tool_choice"]
 
         for iteration in range(1, max_iters + 1):
@@ -442,7 +454,11 @@ class Agent:
             )
         else:
             completion_kwargs["tool_choice"] = "none"
-            completion_kwargs.pop("tools", None)
+            tools = self.get_tools([])
+            if tools:
+                completion_kwargs["tools"] = tools
+            else:
+                completion_kwargs.pop("tools", None)
             final_prompt = (
                 "Maximum tool iterations reached. Please provide your final "
                 "response based on the available information."
@@ -504,6 +520,15 @@ class Agent:
         appends its final message); when it ends with any other turn, a
         completion is requested first.
         """
+        tool_kwargs = (
+            {
+                "tools": self.get_tools([]),
+                "tool_choice": "none",
+                "allowed_openai_params": ["tools", "tool_choice"],
+            }
+            if self.all_tools
+            else {}
+        )
         for attempt in range(AGENT_JSON_RETRIES + 1):
             if messages[-1].get("role") != "assistant":
                 response = self.completion_with_retry(
@@ -511,6 +536,7 @@ class Agent:
                     messages=messages,
                     stream=False,
                     max_tokens=AGENT_MAX_OUTPUT_TOKENS,
+                    **tool_kwargs,
                 )
                 messages.append(response.choices[0].message.model_dump())
             value = self.extract_json(messages[-1].get("content") or "")
@@ -525,13 +551,21 @@ class Agent:
         return None
 
     def _dispatch_tool_calls(self, tool_calls: list, messages: list[dict]) -> None:
-        """Dispatch each requested tool call and append its result to messages."""
+        """Dispatch each requested tool call and append its result to messages.
+
+        A call to a tool outside the loop's allowed tools is blocked, not run.
+        """
         for tool_call in tool_calls:
             name = tool_call.function.name
+            tool_id = self.tool_ids.get(name)
             try:
                 args = json.loads(tool_call.function.arguments)
                 self.logger.debug(f"Tool call: {name}({args})")
-                result = self.dispatch_tool(self.tool_ids.get(name, name), args)
+                if tool_id in self.allowed_tool_ids:
+                    result = self.dispatch_tool(tool_id, args)
+                else:
+                    result = self.__blocked_tool(name)
+                    self._log_tool_call(name, args, result)
                 self.logger.debug(f"Tool result: {name} -> {result}")
             except json.JSONDecodeError as e:
                 self.logger.error(f"Error parsing tool args for '{name}': {e}")
@@ -554,6 +588,14 @@ class Agent:
                     "content": json.dumps(result),
                 }
             )
+
+    def __blocked_tool(self, name: str) -> dict:
+        allowed = sorted(TOOLS[k]["function"]["name"] for k in self.allowed_tool_ids)
+        return {
+            "ok": False,
+            "error": f"tool '{name}' is blocked; "
+            f"allowed tools: {', '.join(allowed) or 'none'}",
+        }
 
     def _kernel_rel(self, path_or_uri: str) -> str:
         """Normalize any path/URI to a kernel-relative POSIX string."""
@@ -776,9 +818,11 @@ class Agent:
         )
 
     def get_tools(self, allowed: Sequence[str]) -> Optional[List[Dict[str, Any]]]:
-        """Return the schemas for TOOLS ids `allowed`, and map each function
-        name back to its id so tool calls dispatch to the right variant."""
-        ids = [k for k in allowed if k in TOOLS]
+        """Return the schemas to send: `all_tools` when set, else the TOOLS
+        ids `allowed`. Only the `allowed` ids are dispatched. Each sent function
+        name maps back to its id so tool calls dispatch to the right variant."""
+        self.allowed_tool_ids = {k for k in allowed if k in TOOLS}
+        ids = [k for k in (self.all_tools or allowed) if k in TOOLS]
         self.tool_ids = {TOOLS[k]["function"]["name"]: k for k in ids}
         return [TOOLS[k] for k in ids] or None
 
