@@ -112,6 +112,7 @@ def _role(cls, review):
     obj = cls.__new__(cls)
     obj.commit_message = review.commit_message
     obj.diff = review.diff
+    obj.ctx_block = ""
     obj.logger = logging.getLogger(__name__)
     return obj
 
