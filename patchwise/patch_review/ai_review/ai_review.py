@@ -9,6 +9,7 @@ from pygments.lexers import CLexer
 from pygments.token import Token
 
 from patchwise.patch_review.ai_agent.agent import Agent
+from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS
 from patchwise.patch_review.patch_review import PatchReview
 
 
@@ -186,10 +187,15 @@ class AiReview(PatchReview):
 
         return "\n".join(wrapped_blocks)
 
-    def setup(self):
+    def setup(self, *, allowed_tools=None):
         # The agent navigates the whole mounted --repo-path (so it can reach sibling
         # projects), not just the commit's subtree.
-        self.agent = Agent(self.docker_manager.repo_path, self.docker_manager)
+        self.agent = Agent(
+            self.docker_manager.repo_path,
+            self.docker_manager,
+            tools=NAVIGATION_TOOLS,
+            allowed_tools=allowed_tools,
+        )
 
         self.diff = self.repo.git.diff(self.commit.parents[0], self.commit).strip()
         if not self.diff:

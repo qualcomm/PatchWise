@@ -240,9 +240,7 @@ Add NULL checks before dereferencing pointers.
             {"role": "system", "content": self.get_sparse_fix_system_prompt()},
             {"role": "user", "content": formatted_prompt},
         ]
-        final_response = self.agent.run_agent_loop(
-            messages, allowed_tools=self.FIX_TOOLS
-        )
+        final_response = self.agent.run_agent_loop(messages)
         self.logger.debug(f"Sparse-fix agent final response: {final_response!r}")
 
         try:

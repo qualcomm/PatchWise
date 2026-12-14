@@ -97,9 +97,7 @@ with a targeted edit.
             {"role": "system", "content": self.get_patch_fix_system_prompt()},
             {"role": "user", "content": formatted_prompt},
         ]
-        final_response = self.agent.run_agent_loop(
-            messages, allowed_tools=self.FIX_TOOLS
-        )
+        final_response = self.agent.run_agent_loop(messages)
         self.logger.debug(f"Patch-fix agent final response: {final_response!r}")
 
         try:

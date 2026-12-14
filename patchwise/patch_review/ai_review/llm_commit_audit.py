@@ -42,7 +42,7 @@ The output should use only ASCII characters.
 """
 
     def setup(self) -> None:
-        super().setup()
+        super().setup(allowed_tools=[])
 
     def run(self) -> str:
         formatted_prompt = LLMCommitAudit.PROMPT_TEMPLATE.format(
@@ -51,6 +51,6 @@ The output should use only ASCII characters.
         )
 
         messages = [{"role": "user", "content": formatted_prompt}]
-        result = self.agent.run_agent_loop(messages, use_tools=False)
+        result = self.agent.run_agent_loop(messages)
 
         return self.format_chat_response(result)
