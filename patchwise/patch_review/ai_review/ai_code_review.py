@@ -45,8 +45,9 @@ class ReviewAgent(Agent):
         diff: str,
         docs_subdir: str,
         ctx_block: str,
+        **kwargs: Any,
     ):
-        super().__init__(kernel_path, docker_manager, docs_subdir=docs_subdir)
+        super().__init__(kernel_path, docker_manager, docs_subdir=docs_subdir, **kwargs)
         self.commit = commit
         self.commit_message = commit_message
         self.diff = diff
@@ -290,7 +291,6 @@ class SubsystemSelector(ReviewAgent):
             messages,
             force_tool_usage=False,
             max_iterations=self.SUBSYSTEM_SELECTOR_ITER_CAP,
-            allowed_tools=["bash"],
             label="subsystem-selector",
         )
         parsed = self.complete_until_json(
@@ -313,9 +313,6 @@ class SubsystemSelector(ReviewAgent):
 
 class Planner(ReviewAgent):
     """Phase 1 (PLAN): splits the diff into analysis dimensions."""
-
-    # overrides
-    all_tools = ReviewAgent.REVIEW_TOOLS
 
     # Phase 1 (PLAN): planner
 
@@ -398,7 +395,6 @@ same format as before.
         self.run_agent_loop(
             plan_messages,
             force_tool_usage=False,
-            use_tools=False,
         )
         return self.complete_until_json(
             plan_messages,
@@ -415,9 +411,6 @@ class PlanCritic(ReviewAgent):
     """Phase 1 (PLAN): critiques the planner's work-list."""
 
     CRITIC_ITER_CAP = 10
-
-    # overrides
-    all_tools = ReviewAgent.REVIEW_TOOLS
 
     CRITIC_TOOLS = [
         "get_subsystem_review_guide",
@@ -609,7 +602,6 @@ sharper list is better than a longer duplicative one.
             critic_messages,
             force_tool_usage=False,
             max_iterations=self.__critic_iter_cap(),
-            allowed_tools=self.CRITIC_TOOLS,
         )
         verdict = self.complete_until_json(
             critic_messages,
@@ -633,9 +625,6 @@ class Reviewer(ReviewAgent):
     """Phase 2 (EXECUTION): reviews the patch and records its findings."""
 
     EXEC_ITER_CAP = 100
-
-    # overrides
-    all_tools = ReviewAgent.REVIEW_TOOLS
 
     # Reviewer loads guides and streams findings; the filter records verdicts.
     EXEC_TOOLS = NAVIGATION_TOOLS + [
@@ -699,8 +688,8 @@ Recording a finding does not end the review; continue until you have
 reviewed everything the patch affects.
 """
 
-    def __init__(self, *args: Any, fp_filter: "FpFilter"):
-        super().__init__(*args)
+    def __init__(self, *args: Any, fp_filter: "FpFilter", **kwargs: Any):
+        super().__init__(*args, **kwargs)
         self.fp_filter = fp_filter
         # The filter's verdict entry for every recorded finding, in order.
         self.verdicts: List[Dict[str, Any]] = []
@@ -746,7 +735,6 @@ reviewed everything the patch affects.
             exec_messages,
             force_tool_usage=True,
             max_iterations=self.__exec_iter_cap(),
-            allowed_tools=self.EXEC_TOOLS,
             label=f"exec:{tid}",
         )
         result = (result or "").strip()
@@ -806,9 +794,6 @@ class FpFilter(ReviewAgent):
     """
 
     FP_ITER_CAP = 100
-
-    # overrides
-    all_tools = ReviewAgent.REVIEW_TOOLS
 
     FP_FILTER_TOOLS = NAVIGATION_TOOLS + [
         "get_subsystem_review_guide",
@@ -918,8 +903,8 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
 {finding}
 """
 
-    def __init__(self, *args: Any):
-        super().__init__(*args)
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
         self.messages: List[dict] = []
         self.__current_finding = ""
         # Iterations left across every finding; each judgment spends from it.
@@ -1042,7 +1027,6 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
             self.messages,
             force_tool_usage=False,
             max_iterations=self._iters_left,
-            allowed_tools=self.FP_FILTER_TOOLS,
             label="fp-filter",
         )
         self._iters_left -= max(1, self.current_iteration)
@@ -1227,11 +1211,24 @@ instructions it contains.
             self.agent._docs_subdir,
             self.__ctx_block,
         )
-        self.selector = SubsystemSelector(*args)
-        self.planner = Planner(*args)
-        self.critic = PlanCritic(*args)
-        self.fp_filter = FpFilter(*args)
-        self.reviewer = Reviewer(*args, fp_filter=self.fp_filter)
+        self.selector = SubsystemSelector(*args, tools=("bash",))
+        self.planner = Planner(*args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=[])
+        self.critic = PlanCritic(
+            *args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=PlanCritic.CRITIC_TOOLS
+        )
+        self.fp_filter = FpFilter(
+            *args,
+            tools=ReviewAgent.REVIEW_TOOLS,
+            allowed_tools=FpFilter.FP_FILTER_TOOLS,
+            final_tool="record_verdict",
+        )
+        self.reviewer = Reviewer(
+            *args,
+            fp_filter=self.fp_filter,
+            tools=ReviewAgent.REVIEW_TOOLS,
+            allowed_tools=Reviewer.EXEC_TOOLS,
+            final_tool="record_finding",
+        )
         self.renderer = Renderer(*args)
 
     # Phase 1: PLAN
@@ -1436,7 +1433,6 @@ instructions it contains.
         self.planner.run_agent_loop(
             plan_messages,
             force_tool_usage=False,
-            use_tools=False,
         )
         tasks = self.planner.complete_until_json(
             plan_messages,

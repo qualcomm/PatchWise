@@ -415,6 +415,7 @@ Provide ONLY the corrected commit message, nothing else."""
             self.logger.debug(f"Calling LLM with prompt length: {len(prompt)}")
             response = self.agent.completion_with_retry(
                 model=self.agent.model,
+                tool_choice="none",
                 messages=[
                     {
                         "role": "system",
@@ -522,9 +523,7 @@ Provide ONLY the corrected commit message, nothing else."""
             {"role": "system", "content": self.get_checkpatch_fix_system_prompt()},
             {"role": "user", "content": formatted_prompt},
         ]
-        final_response = self.agent.run_agent_loop(
-            messages, allowed_tools=self.FIX_TOOLS
-        )
+        final_response = self.agent.run_agent_loop(messages)
         self.logger.debug(f"Checkpatch-fix agent final response: {final_response!r}")
 
         try:

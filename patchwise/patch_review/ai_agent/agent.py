@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import datetime
+from copy import deepcopy
 import json
 import logging
 import os
@@ -20,7 +21,6 @@ from patchwise import PACKAGE_NAME, SANDBOX_PATH
 from patchwise.docker import DockerManager
 from patchwise.patch_review.ai_agent.tool_definitions import (
     BASH_MAX_TIMEOUT,
-    NAVIGATION_TOOLS,
     TOOLS,
 )
 from patchwise.patch_review.ai_review.review_prompts import (
@@ -89,10 +89,9 @@ class Agent:
     reasoning_effort: Optional[str] = None
     extra_headers: Optional[dict[str, str]] = None
     docs_dir: Optional[str] = None
-    # TOOLS ids that every request sends, when set.
-    # All phases share this - different tools in each phase breaks the
-    # prompt prefix across phases and causes token cache misses.
-    all_tools: Optional[Sequence[str]] = None
+    _tools: tuple[str, ...] = ()
+    _allowed_tools: tuple[str, ...] = ()
+    _final_tool: Optional[str] = None
 
     @classmethod
     def get_logger(cls) -> logging.Logger:
@@ -105,7 +104,17 @@ class Agent:
         docker_manager: DockerManager,
         enable_edit_tools: bool = False,
         docs_subdir: Optional[str] = None,
+        *,
+        tools: Sequence[str] = (),
+        allowed_tools: Optional[Sequence[str]] = None,
+        final_tool: Optional[str] = None,
     ):
+        self._tools = tuple(tools)
+        self._allowed_tools = (
+            tuple(allowed_tools) if allowed_tools is not None else self._tools
+        )
+        self._final_tool = final_tool
+        self._validate_tools()
         self.model = Agent.model
         os.environ["OTEL_SDK_DISABLED"] = "true"
         litellm.client_session = httpx.Client(verify=False)
@@ -113,8 +122,6 @@ class Agent:
         self.docker_manager = docker_manager
         self.enable_edit_tools = enable_edit_tools
         self.seen_files: Set[str] = set()
-        self.tool_ids: Dict[str, str] = {}
-        self.allowed_tool_ids: Set[str] = set()
 
         # Connect to the Redis ts-cache and set up the host-side index
         blocklist = parse_config().get("indexing", {}).get("blocklist") or []
@@ -168,6 +175,18 @@ class Agent:
             )
         self._docs_subdir = docs_subdir
 
+    def _validate_tools(self) -> None:
+        unknown = set(self._tools + self._allowed_tools) - TOOLS.keys()
+        if unknown:
+            raise ValueError(f"Unknown tools: {sorted(unknown)}")
+        if not set(self._allowed_tools) <= set(self._tools):
+            raise ValueError("allowed_tools must be a subset of tools")
+        names = [TOOLS[k]["function"]["name"] for k in self._tools]
+        if len(names) != len(set(names)):
+            raise ValueError("Tool function names must be unique")
+        if self._final_tool is not None and self._final_tool not in self._allowed_tools:
+            raise ValueError("The final tool must be an executable tool")
+
     @retry(
         max_retries=DEFAULT_MAX_API_RETRIES,
         exceptions=(
@@ -178,6 +197,21 @@ class Agent:
         ),
     )
     def completion_with_retry(self, **kwargs) -> Any:
+        if "tools" in kwargs:
+            raise ValueError("Configure tools when constructing the agent")
+        schemas = self.get_tools()
+        if schemas:
+            kwargs["tools"] = schemas
+            if self._allowed_tools:
+                kwargs.setdefault("tool_choice", "auto")
+            else:
+                kwargs["tool_choice"] = "none"
+            allowed = list(kwargs.get("allowed_openai_params") or [])
+            kwargs["allowed_openai_params"] = list(
+                dict.fromkeys(allowed + ["tools", "tool_choice"])
+            )
+        else:
+            kwargs.pop("tool_choice", None)
         kwargs.setdefault("model", Agent.model)
         kwargs.setdefault("api_base", Agent.api_base)
         kwargs.setdefault("api_key", Agent.api_key)
@@ -319,8 +353,6 @@ class Agent:
         messages: list[dict],
         force_tool_usage=False,
         max_iterations: Optional[int] = None,
-        use_tools: bool = True,
-        allowed_tools: Sequence[str] = NAVIGATION_TOOLS,
         label: Optional[str] = None,
     ) -> str:
         """Run the agent loop, calling the LLM iteratively until it stops requesting tools.
@@ -331,16 +363,6 @@ class Agent:
             max_iterations: Per-call iteration cap (defaults to AGENT_MAX_ITERATIONS).
                 The multi-phase review uses smaller caps for plan/critic/filter
                 loops than for execution subagents.
-            use_tools: When False, no tool may be called (a single completion
-                from the prompt; `all_tools` are still sent, with
-                tool_choice "none"). The planner uses this so it divides the
-                work from the diff alone rather than investigating.
-            allowed_tools: The TOOLS ids this loop may use (when use_tools is
-                True), NAVIGATION_TOOLS by default; empty means no tools. The
-                dispatcher blocks a call to any other tool. E.g. the plan critic
-                is given only `get_subsystem_review_guide` (to load guides for
-                coverage) while the code-navigation tools are withheld so it
-                can't go hunting specific bugs.
             label: Phase/subtask label for tool-call logging. Defaults to the
                 current instance `current_label` if not given.
 
@@ -352,11 +374,9 @@ class Agent:
             self.current_label = label
         self.current_iteration = 0
 
-        tools = self.get_tools(allowed_tools if use_tools else [])
+        active_tools = self._allowed_tools
         # Without a tool to call the first reply is final
-        max_iters = (
-            (max_iterations or AGENT_MAX_ITERATIONS) if self.allowed_tool_ids else 1
-        )
+        max_iters = (max_iterations or AGENT_MAX_ITERATIONS) if active_tools else 1
 
         completion_kwargs: dict = {
             "messages": messages,
@@ -364,16 +384,9 @@ class Agent:
             "max_tokens": AGENT_MAX_OUTPUT_TOKENS,
         }
 
-        if tools:
-            completion_kwargs["tools"] = tools
-            # Force tool usage to get additional context on the first iteration
-            if not self.allowed_tool_ids:
-                completion_kwargs["tool_choice"] = "none"
-            elif force_tool_usage:
-                completion_kwargs["tool_choice"] = "required"
-            else:
-                completion_kwargs["tool_choice"] = "auto"
-            completion_kwargs["allowed_openai_params"] = ["tools", "tool_choice"]
+        completion_kwargs["tool_choice"] = (
+            "none" if not active_tools else "required" if force_tool_usage else "auto"
+        )
 
         for iteration in range(1, max_iters + 1):
             self.current_iteration = iteration
@@ -429,23 +442,18 @@ class Agent:
                 completion_kwargs["tool_choice"] = "auto"
 
             # Dispatch each tool call and append results
-            self._dispatch_tool_calls(msg.tool_calls, messages)
+            self._dispatch_tool_calls(msg.tool_calls, messages, active_tools)
 
-        # Max iterations (or budget) reached. Allow the exec and fp-filter with
-        # recording tools only.
+        # Max iterations (or budget) reached. Allow the final tool only.
         self.logger.warning(
             f"Agent reached max iterations ({max_iters}) or budget. Forcing final response."
         )
 
-        flush_tool = None
         if self.current_label.startswith("exec:"):
             self.exec_iter_cap_hit = True
-            flush_tool = "record_finding"
-        elif self.current_label.startswith("fp-filter"):
-            flush_tool = "record_verdict"
-
-        if flush_tool and use_tools:
-            completion_kwargs["tools"] = self.get_tools([flush_tool])
+        flush_tool = self._final_tool
+        active_tools = (flush_tool,) if flush_tool else ()
+        if flush_tool:
             completion_kwargs["tool_choice"] = "auto"
             final_prompt = (
                 "Maximum tool iterations reached. If you confirmed a result you "
@@ -454,11 +462,6 @@ class Agent:
             )
         else:
             completion_kwargs["tool_choice"] = "none"
-            tools = self.get_tools([])
-            if tools:
-                completion_kwargs["tools"] = tools
-            else:
-                completion_kwargs.pop("tools", None)
             final_prompt = (
                 "Maximum tool iterations reached. Please provide your final "
                 "response based on the available information."
@@ -471,7 +474,7 @@ class Agent:
         if msg.tool_calls:
             self.final_turn = True
             try:
-                self._dispatch_tool_calls(msg.tool_calls, messages)
+                self._dispatch_tool_calls(msg.tool_calls, messages, active_tools)
             finally:
                 self.final_turn = False
         content = msg.content or ""
@@ -520,15 +523,6 @@ class Agent:
         appends its final message); when it ends with any other turn, a
         completion is requested first.
         """
-        tool_kwargs = (
-            {
-                "tools": self.get_tools([]),
-                "tool_choice": "none",
-                "allowed_openai_params": ["tools", "tool_choice"],
-            }
-            if self.all_tools
-            else {}
-        )
         for attempt in range(AGENT_JSON_RETRIES + 1):
             if messages[-1].get("role") != "assistant":
                 response = self.completion_with_retry(
@@ -536,7 +530,7 @@ class Agent:
                     messages=messages,
                     stream=False,
                     max_tokens=AGENT_MAX_OUTPUT_TOKENS,
-                    **tool_kwargs,
+                    tool_choice="none",
                 )
                 messages.append(response.choices[0].message.model_dump())
             value = self.extract_json(messages[-1].get("content") or "")
@@ -550,21 +544,31 @@ class Agent:
                 messages.append({"role": "user", "content": corrective})
         return None
 
-    def _dispatch_tool_calls(self, tool_calls: list, messages: list[dict]) -> None:
+    def _dispatch_tool_calls(
+        self,
+        tool_calls: list,
+        messages: list[dict],
+        permitted: Optional[Sequence[str]] = None,
+    ) -> None:
         """Dispatch each requested tool call and append its result to messages.
 
         A call to a tool outside the loop's allowed tools is blocked, not run.
         """
+        allowed = set(self._allowed_tools)
+        if permitted is not None:
+            allowed.intersection_update(permitted)
+        tool_ids = {TOOLS[k]["function"]["name"]: k for k in self._tools}
         for tool_call in tool_calls:
             name = tool_call.function.name
-            tool_id = self.tool_ids.get(name)
+            tool_id = tool_ids.get(name)
+            args = tool_call.function.arguments
             try:
                 args = json.loads(tool_call.function.arguments)
                 self.logger.debug(f"Tool call: {name}({args})")
-                if tool_id in self.allowed_tool_ids:
+                if tool_id in allowed:
                     result = self.dispatch_tool(tool_id, args)
                 else:
-                    result = self.__blocked_tool(name)
+                    result = self.__blocked_tool(name, allowed)
                     self._log_tool_call(name, args, result)
                 self.logger.debug(f"Tool result: {name} -> {result}")
             except json.JSONDecodeError as e:
@@ -589,8 +593,8 @@ class Agent:
                 }
             )
 
-    def __blocked_tool(self, name: str) -> dict:
-        allowed = sorted(TOOLS[k]["function"]["name"] for k in self.allowed_tool_ids)
+    def __blocked_tool(self, name: str, permitted: Set[str]) -> dict:
+        allowed = sorted(TOOLS[k]["function"]["name"] for k in permitted)
         return {
             "ok": False,
             "error": f"tool '{name}' is blocked; "
@@ -817,14 +821,8 @@ class Agent:
             key=lambda c: (tier(c), c["file"], c["start_line"]),
         )
 
-    def get_tools(self, allowed: Sequence[str]) -> Optional[List[Dict[str, Any]]]:
-        """Return the schemas to send: `all_tools` when set, else the TOOLS
-        ids `allowed`. Only the `allowed` ids are dispatched. Each sent function
-        name maps back to its id so tool calls dispatch to the right variant."""
-        self.allowed_tool_ids = {k for k in allowed if k in TOOLS}
-        ids = [k for k in (self.all_tools or allowed) if k in TOOLS]
-        self.tool_ids = {TOOLS[k]["function"]["name"]: k for k in ids}
-        return [TOOLS[k] for k in ids] or None
+    def get_tools(self) -> Optional[List[Dict[str, Any]]]:
+        return [deepcopy(TOOLS[k]) for k in self._tools] or None
 
     _DEFINITION_LIMIT = 50
     _CALLEES_LIMIT = 200

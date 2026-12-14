@@ -1101,23 +1101,27 @@ def test_bash_timeout_is_offered_to_the_model_as_bash(
         seen.append(name)
         return {"ok": True}
 
-    def call_bash() -> None:
+    def call_bash(agent) -> None:
         call = SimpleNamespace(
             id="1",
             function=SimpleNamespace(name="bash", arguments='{"command": "true"}'),
         )
-        review.agent._dispatch_tool_calls([call], [])
+        agent._dispatch_tool_calls([call], [])
 
-    monkeypatch.setattr(review.agent, "dispatch_tool", fake_dispatch)
-
-    (tool,) = review.agent.get_tools(["bash_timeout"])
-    assert tool["function"]["name"] == "bash"
-    assert "timeout" in tool["function"]["parameters"]["properties"]
-    call_bash()
-
-    (tool,) = review.agent.get_tools(["bash"])
-    assert "timeout" not in tool["function"]["parameters"]["properties"]
-    call_bash()
+    for tool_id in ("bash_timeout", "bash"):
+        agent = type(review.agent)(
+            review.agent.kernel_path,
+            review.agent.docker_manager,
+            docs_subdir=review.agent._docs_subdir,
+            tools=(tool_id,),
+        )
+        monkeypatch.setattr(agent, "dispatch_tool", fake_dispatch)
+        (tool,) = agent.get_tools()
+        assert tool["function"]["name"] == "bash"
+        assert ("timeout" in tool["function"]["parameters"]["properties"]) == (
+            tool_id == "bash_timeout"
+        )
+        call_bash(agent)
 
     assert seen == ["bash_timeout", "bash"]
 
@@ -1137,7 +1141,7 @@ def test_loop_without_tools_reports_a_single_iteration(
         ],
         usage=None,
     )
-    monkeypatch.setattr(review.agent, "completion_with_retry", lambda **kw: reply)
+    monkeypatch.setattr(review.planner, "completion_with_retry", lambda **kw: reply)
     caps = []
 
     def listener(kind: str, fields: dict) -> None:
@@ -1146,7 +1150,7 @@ def test_loop_without_tools_reports_a_single_iteration(
 
     events.subscribe(listener)
     try:
-        review.agent.run_agent_loop([], max_iterations=50, use_tools=False)
+        review.planner.run_agent_loop([], max_iterations=50)
     finally:
         events.unsubscribe(listener)
 

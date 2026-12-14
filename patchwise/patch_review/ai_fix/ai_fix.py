@@ -10,6 +10,8 @@ from patchwise.patch_review.patch_review import PatchReview
 
 
 class AiFix:
+    FIX_TOOLS = ()
+
     @classmethod
     def get_logger(cls) -> logging.Logger:
         return logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
@@ -22,6 +24,7 @@ class AiFix:
             Path(self.patch_review.repo.working_dir),
             self.patch_review.docker_manager,
             enable_edit_tools=True,
+            tools=self.FIX_TOOLS,
         )
 
     def _generate_git_patch(self) -> str:

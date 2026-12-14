@@ -356,7 +356,17 @@ site. Then end your turn with your final root cause, mechanism, and fix
         self.additional_context = additional_context
         self.repo_path = str(Path(repo_path).resolve())
         docker_manager = self._build_docker_manager(self.repo_path)
-        self.agent = Agent(kernel_path=self.repo_path, docker_manager=docker_manager)
+        self.agent = Agent(
+            kernel_path=self.repo_path,
+            docker_manager=docker_manager,
+            tools=self.ENGINEER_TOOLS,
+        )
+        self.maintainer = Agent(
+            kernel_path=self.repo_path,
+            docker_manager=docker_manager,
+            tools=self.MAINTAINER_TOOLS,
+        )
+        self.maintainer.seen_files.clear()
         # RCA has no patch so drop the HEAD-diff seeding
         self.agent.seen_files.clear()
 
@@ -495,7 +505,7 @@ site. Then end your turn with your final root cause, mechanism, and fix
 
         Returns {verdict, questions, reason}; Default accepts an unparseable verdict.
         """
-        self.agent.current_label = f"maintainer:r{vround}"
+        self.maintainer.current_label = f"maintainer:r{vround}"
         if not maintainer_messages:
             maintainer_messages.append(
                 {"role": "system", "content": self._maintainer_system_prompt()}
@@ -514,13 +524,12 @@ site. Then end your turn with your final root cause, mechanism, and fix
                     "content": self.MAINTAINER_RESUME_TEMPLATE.format(findings=answer),
                 }
             )
-        self.agent.run_agent_loop(
+        self.maintainer.run_agent_loop(
             maintainer_messages,
             force_tool_usage=False,
             max_iterations=max_iter,
-            allowed_tools=self.MAINTAINER_TOOLS,
         )
-        verdict = self.agent.complete_until_json(
+        verdict = self.maintainer.complete_until_json(
             maintainer_messages,
             validate=lambda v: isinstance(v, dict),
         )
@@ -567,7 +576,6 @@ site. Then end your turn with your final root cause, mechanism, and fix
                 force_tool_usage=True,
                 max_iterations=remaining,
                 label=label,
-                allowed_tools=self.ENGINEER_TOOLS,
             )
             used = max(1, self.agent.current_iteration)
             remaining -= used
@@ -600,8 +608,8 @@ site. Then end your turn with your final root cause, mechanism, and fix
                 f"[maintainer] round {vround}: judging answer "
                 f"({len(answer)} chars): {self._oneline(answer, 280)}"
             )
-            tokens_before = self.agent.tokens_used
-            self.agent.token_budget = (
+            tokens_before = self.maintainer.tokens_used
+            self.maintainer.token_budget = (
                 tokens_before + maintainer_tokens
                 if maintainer_tokens is not None
                 else None
@@ -609,11 +617,11 @@ site. Then end your turn with your final root cause, mechanism, and fix
             verdict = self._maintainer_phase(
                 maintainer_messages, answer, maintainer_remaining, vround
             )
-            maintainer_used = max(1, self.agent.current_iteration)
+            maintainer_used = max(1, self.maintainer.current_iteration)
             maintainer_remaining -= maintainer_used
             if maintainer_tokens is not None:
                 maintainer_tokens = max(
-                    0, maintainer_tokens - (self.agent.tokens_used - tokens_before)
+                    0, maintainer_tokens - (self.maintainer.tokens_used - tokens_before)
                 )
             refuted = self._is_refuted(verdict)
             questions = verdict.get("questions") or []
@@ -809,6 +817,7 @@ site. Then end your turn with your final root cause, mechanism, and fix
         ]
         total_time = time.monotonic() - t_start
         a = self.agent
+        m = self.maintainer
         observability = {
             "patchwise_version": __version__,
             "model": a.model,
@@ -820,31 +829,33 @@ site. Then end your turn with your final root cause, mechanism, and fix
                 "chars": len(answer),
             },
             "tokens_used": {
-                "input": a.input_tokens,
-                "cached": a.cached_tokens,
-                "reasoning": a.reasoning_tokens,
-                "output": a.output_tokens,
-                "total": a.tokens_used,
+                "input": a.input_tokens + m.input_tokens,
+                "cached": a.cached_tokens + m.cached_tokens,
+                "reasoning": a.reasoning_tokens + m.reasoning_tokens,
+                "output": a.output_tokens + m.output_tokens,
+                "total": a.tokens_used + m.tokens_used,
             },
             "engineer_token_budget": self._engineer_token_budget(),
             "maintainer_token_budget": self._maintainer_token_budget(),
-            "peak_prompt_tokens": a.peak_prompt_tokens,
+            "peak_prompt_tokens": max(a.peak_prompt_tokens, m.peak_prompt_tokens),
             "total_time": round(total_time, 2),
-            "time_waiting_for_ai_response": round(a.time_waiting_for_ai_response, 2),
-            "api_retries": a.api_retries,
+            "time_waiting_for_ai_response": round(
+                a.time_waiting_for_ai_response + m.time_waiting_for_ai_response, 2
+            ),
+            "api_retries": a.api_retries + m.api_retries,
         }
         self._append_observability(observability)
         self.logger.info(
             f"[rca] maintainer_rounds={len(verdicts)} "
             f"refuted={sum(1 for v in verdicts if v.get('refuted'))}; "
-            f"tokens_used={self.agent.tokens_used}."
+            f"tokens_used={a.tokens_used + m.tokens_used}."
         )
         events.emit(
             events.RUN_DONE,
             summary={
                 "maintainer_rounds": len(verdicts),
                 "refuted": sum(1 for v in verdicts if v.get("refuted")),
-                "tokens": self.agent.tokens_used,
+                "tokens": a.tokens_used + m.tokens_used,
             },
         )
         return report
