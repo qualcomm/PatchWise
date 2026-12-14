@@ -24,6 +24,7 @@ def _role(cls, commit_message: str, diff: str):
     obj = cls.__new__(cls)
     obj.commit_message = commit_message
     obj.diff = diff
+    obj.ctx_block = ""
     return obj
 
 
