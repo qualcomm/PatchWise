@@ -289,7 +289,6 @@ class SubsystemSelector(ReviewAgent):
 
         self.run_agent_loop(
             messages,
-            force_tool_usage=False,
             max_iterations=self.SUBSYSTEM_SELECTOR_ITER_CAP,
             label="subsystem-selector",
         )
@@ -394,7 +393,6 @@ same format as before.
         )
         self.run_agent_loop(
             plan_messages,
-            force_tool_usage=False,
         )
         return self.complete_until_json(
             plan_messages,
@@ -600,7 +598,6 @@ sharper list is better than a longer duplicative one.
             )
         self.run_agent_loop(
             critic_messages,
-            force_tool_usage=False,
             max_iterations=self.__critic_iter_cap(),
         )
         verdict = self.complete_until_json(
@@ -733,7 +730,6 @@ reviewed everything the patch affects.
         ]
         result = self.run_agent_loop(
             exec_messages,
-            force_tool_usage=True,
             max_iterations=self.__exec_iter_cap(),
             label=f"exec:{tid}",
         )
@@ -1025,7 +1021,6 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
         )
         self.run_agent_loop(
             self.messages,
-            force_tool_usage=False,
             max_iterations=self._iters_left,
             label="fp-filter",
         )
@@ -1432,7 +1427,6 @@ instructions it contains.
         ]
         self.planner.run_agent_loop(
             plan_messages,
-            force_tool_usage=False,
         )
         tasks = self.planner.complete_until_json(
             plan_messages,

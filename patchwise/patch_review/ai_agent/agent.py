@@ -351,7 +351,6 @@ class Agent:
     def run_agent_loop(
         self,
         messages: list[dict],
-        force_tool_usage=False,
         max_iterations: Optional[int] = None,
         label: Optional[str] = None,
     ) -> str:
@@ -359,7 +358,6 @@ class Agent:
 
         Args:
             messages: Initial message list (system + user turns).
-            force_tool_usage: Require a tool call on the first iteration.
             max_iterations: Per-call iteration cap (defaults to AGENT_MAX_ITERATIONS).
                 The multi-phase review uses smaller caps for plan/critic/filter
                 loops than for execution subagents.
@@ -384,9 +382,7 @@ class Agent:
             "max_tokens": AGENT_MAX_OUTPUT_TOKENS,
         }
 
-        completion_kwargs["tool_choice"] = (
-            "none" if not active_tools else "required" if force_tool_usage else "auto"
-        )
+        completion_kwargs["tool_choice"] = "auto" if active_tools else "none"
 
         for iteration in range(1, max_iters + 1):
             self.current_iteration = iteration
@@ -437,9 +433,6 @@ class Agent:
                 content = msg.content or ""
                 self._log_final_response(response, content)
                 return content
-
-            if force_tool_usage and iteration == 1:
-                completion_kwargs["tool_choice"] = "auto"
 
             # Dispatch each tool call and append results
             self._dispatch_tool_calls(msg.tool_calls, messages, active_tools)
