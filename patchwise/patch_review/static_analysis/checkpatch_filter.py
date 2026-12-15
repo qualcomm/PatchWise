@@ -118,19 +118,6 @@ def parse_report(raw: str, commit_message: str = "") -> Optional[Report]:
     return Report(findings, summary[4], summary[3] is not None)
 
 
-def filter_options(config: dict) -> tuple[bool, Optional[str]]:
-    """Read opt-in settings. Invalid values disable filtering."""
-    options = config
-    for name in ("static_analysis", "Checkpatch", "ai_filter"):
-        options = options.get(name)
-        if not isinstance(options, dict):
-            return False, None
-    model = options.get("model")
-    if model is not None and (not isinstance(model, str) or not model.strip()):
-        return False, None
-    return options.get("enabled") is True, model
-
-
 def _valid_decisions(value: object, expected_ids: set[str]) -> bool:
     if not isinstance(value, dict) or value.keys() != {"decisions"}:
         return False

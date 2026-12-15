@@ -46,20 +46,20 @@ class MailConfig:
     @classmethod
     def load(cls) -> "MailConfig":
         raw = parse_config()["mail"]
-        deprecated = {
-            addr: DeprecatedList(**info)
-            for addr, info in (raw.get("deprecated_lists") or {}).items()
-        }
+        imap, smtp = raw["imap"], raw["smtp"]
         return cls(
             email=raw["email"],
             password=raw["password"],
             from_email=raw["from_email"],
-            accepted_sender_domains=list(raw["accepted_sender_domains"]),
-            accepted_lists=list(raw["accepted_lists"]),
-            deprecated_lists=deprecated,
-            always_cc=list(raw["always_cc"]),
-            additional_cc=list(raw["additional_cc"]),
-            send_mode=int(raw["send_mode"]),
-            imap=ImapConfig(**raw["imap"]),
-            smtp=SmtpConfig(**raw["smtp"]),
+            accepted_sender_domains=raw["accepted_sender_domains"],
+            accepted_lists=raw["accepted_lists"],
+            deprecated_lists={
+                address: DeprecatedList(**info)
+                for address, info in raw["deprecated_lists"].items()
+            },
+            always_cc=raw["always_cc"],
+            additional_cc=raw["additional_cc"],
+            send_mode=raw["send_mode"],
+            imap=ImapConfig(imap["server"], imap["port"], imap["ssl"]),
+            smtp=SmtpConfig(smtp["server"], smtp["port"], smtp["ssl"]),
         )

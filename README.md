@@ -110,6 +110,8 @@
 
 PatchWise merges [`patchwise/default_config.yaml`](patchwise/default_config.yaml) (shipped defaults) under `~/.config/patchwise_config.yaml` (user overrides) — see that file for all available options. Run `patchwise --config` for an interactive menuconfig-style TUI to browse and edit these options instead of hand-editing the YAML.
 
+PatchWise checks the merged configuration before it starts, lists every invalid option and exits: each option must have the type of its shipped default. `patchwise --config` still opens, so you can fix them there.
+
 ## Usage
 
 1. **Run PatchWise:**
@@ -335,9 +337,8 @@ Gerrit output, alongside `[likely false positive]` when applicable. Findings wit
 missing or unrecognized ratings remain unlabeled. The default is `false`; this
 option does not change which findings are kept or dropped.
 
-After merging defaults and user overrides, `ai.code_review` must be a mapping
-and `output_severity` must be a boolean (`true` or `false`, without quotes).
-Other types raise a configuration error.
+After merging defaults and user overrides, `output_severity` must be a boolean
+(`true` or `false`, without quotes).
 
 Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filtering of Checkpatch false positives (off by default).
 

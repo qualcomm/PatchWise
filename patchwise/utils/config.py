@@ -4,13 +4,19 @@
 from platformdirs import user_config_dir
 from patchwise import PACKAGE_PATH
 from pathlib import Path
-from typing import Dict, Any, Sequence, Tuple, cast
+from typing import Any, Dict, Iterator, Sequence, Tuple, cast
 import shutil
 import yaml
 
 CONFIG_DIR = Path(user_config_dir())
 DEFAULT_CONFIG_PATH = PACKAGE_PATH / "default_config.yaml"
 USER_CONFIG_PATH = CONFIG_DIR / "patchwise_config.yaml"
+
+CHOICES: Dict[Tuple[str, ...], Tuple[Any, ...]] = {
+    ("log_level",): ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+    ("ai", "output_format"): ("inline", "gerrit"),
+    ("mail", "send_mode"): (0, 1, 2),
+}
 
 
 def read_from_config(path: Path) -> Dict[str, Any]:
@@ -58,31 +64,100 @@ def parse_config() -> Dict[str, Any]:
 def redis_address() -> Tuple[str, int]:
     """Return the ts-cache Redis (host, port) from `indexing.cache`."""
     cache = parse_config()["indexing"]["cache"]
-    return cache["host"], int(cache["port"])
+    return cache["host"], cache["port"]
 
 
-def ai_output_format() -> str:
-    """Return `ai.output_format`: "inline" or "gerrit"."""
-    fmt = parse_config()["ai"].get("output_format", "inline")
-    if fmt not in ("inline", "gerrit"):
-        raise ValueError(f'ai.output_format must be "inline" or "gerrit", not {fmt!r}')
-    return fmt
+# Validation. Each check yields one message per invalid option and goes on, so
+# that every error is reported at once. A message starts with its option and
+# quotes only choices and names, never other values, since one may be an API key.
+
+_TYPE_NAMES = {bool: "true or false", int: "an integer", str: "a string"}
 
 
-def ai_output_severity() -> bool:
-    """Return `ai.code_review.output_severity`, validating the merged config."""
-    code_review = parse_config()["ai"].get("code_review", {})
-    if not isinstance(code_review, dict):
-        raise ValueError(
-            f"ai.code_review must be a dictionary, not {type(code_review).__name__}"
-        )
-    output_severity = code_review.get("output_severity", False)
-    if not isinstance(output_severity, bool):
-        raise ValueError(
-            "ai.code_review.output_severity must be true or false, "
-            f"not {output_severity!r}"
-        )
-    return output_severity
+def _type_name(value: Any) -> str:
+    return type(value).__name__
+
+
+def _option_errors(path: Tuple[str, ...], value: Any, default: Any) -> Iterator[str]:
+    """Errors where `value` breaks the type or CHOICES of its shipped `default`."""
+    name = ".".join(path)
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            yield f"{name} must be a dictionary, not {_type_name(value)}"
+            return
+        for key, default_value in default.items():
+            yield from _option_errors(path + (key,), value[key], default_value)
+    elif isinstance(default, list):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            yield f"{name} must be a list of strings"
+    elif type(value) is not type(default):
+        yield f"{name} must be {_TYPE_NAMES[type(default)]}, not {_type_name(value)}"
+    elif path in CHOICES and value not in CHOICES[path]:
+        yield f"{name} must be one of {list(CHOICES[path])}, not {value!r}"
+
+
+def _string_errors(path: str, value: Any, required: bool = False) -> Iterator[str]:
+    if value is not None and not isinstance(value, str):
+        yield f"{path} must be a string, not {_type_name(value)}"
+    elif required and not (value or "").strip():
+        yield f"{path} is required"
+
+
+def _headers_errors(path: str, headers: Any) -> Iterator[str]:
+    """Errors unless `headers` maps header names to strings."""
+    if not isinstance(headers, dict):
+        yield f"{path} must be a dictionary, not {_type_name(headers)}"
+        return
+    for header, value in headers.items():
+        if not isinstance(value, str):
+            yield f"{path}.{header} must be a string, not {_type_name(value)}"
+
+
+def _entry_errors(path: str, entry: Any, fields: Sequence[str]) -> Iterator[str]:
+    """Errors unless the `path` entry is a dictionary of only `fields`."""
+    if not isinstance(entry, dict):
+        yield f"{path} must be a dictionary, not {_type_name(entry)}"
+        return
+    unknown = sorted(str(key) for key in entry.keys() - set(fields))
+    if unknown:
+        yield f"{path} has unknown option(s) {unknown}; expected any of {list(fields)}"
+
+
+def _deprecated_list_errors(path: str, entry: Any) -> Iterator[str]:
+    fields = ("replacement", "message")
+    yield from _entry_errors(path, entry, fields)
+    if isinstance(entry, dict):
+        for field in fields:
+            value = entry.get(field)
+            yield from _string_errors(f"{path}.{field}", value, required=True)
+
+
+def _dict_at(config: Dict[str, Any], *path: str) -> Dict[str, Any]:
+    """The dictionary at `path`, or {} if it, or one it is in, isn't one: an
+    error _option_errors reports."""
+    value: Any = config
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _config_errors(config: Dict[str, Any]) -> Iterator[str]:
+    for key, default in read_from_config(DEFAULT_CONFIG_PATH).items():
+        yield from _option_errors((key,), config[key], default)
+
+    # The entries of the options whose defaults are empty.
+    headers = _dict_at(config, "ai", "extra_headers")
+    yield from _headers_errors("ai.extra_headers", headers)
+
+    for address, entry in _dict_at(config, "mail", "deprecated_lists").items():
+        yield from _deprecated_list_errors(f"mail.deprecated_lists.{address}", entry)
+
+
+def validate_config() -> None:
+    """Raise ValueError listing every invalid option, one per line."""
+    errors = list(_config_errors(parse_config()))
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def update_user_config(key_path: Sequence[str], value: Any) -> None:

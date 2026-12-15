@@ -28,7 +28,7 @@ from .patch_review import (
     review_commit,
 )
 from patchwise.patch_review.ai_agent import add_ai_arguments, apply_ai_args
-from .utils.config import parse_config, update_user_config
+from .utils.config import parse_config, update_user_config, validate_config
 from .utils.tui import display_prompt_with_options
 
 logger = logging.getLogger(__name__)
@@ -257,15 +257,23 @@ def run_local_mode(args: argparse.Namespace) -> None:
 
 
 def main():
-    config = parse_config()
-
-    api_key_conf = config["api_key_disclaimer"]
-
     wants_help_or_version = bool(
         {"-h", "--help", "-v", "--version"} & set(sys.argv[1:])
     )
     wants_dashboard = "--stats" in sys.argv[1:]
     wants_config_editor = "--config" in sys.argv[1:]
+
+    # Before anything reads the config, so that a broken option stops patchwise
+    # here rather than part-way through a run. --config opens anyway, to fix it.
+    if not wants_config_editor:
+        try:
+            validate_config()
+        except ValueError as e:
+            errors = "".join(f"\n  - {error}" for error in str(e).splitlines())
+            raise SystemExit(f"Invalid configuration:{errors}")
+
+    config = parse_config()
+    api_key_conf = config["api_key_disclaimer"]
 
     if (
         not api_key_conf["no_reprompt"]

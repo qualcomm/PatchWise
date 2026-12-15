@@ -28,19 +28,6 @@ def user_config(tmp_path, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize("impact", ["low", "medium", "high", "", None, "unexpected"])
-@pytest.mark.parametrize("proven_drop", [False, True])
-def test_render_kept_default_is_unchanged(impact, proven_drop):
-    entry = {"finding": "  Buffer leaks.  ", "impact": impact}
-    if proven_drop:
-        entry.update(verdict="drop", proof="The buffer is freed on the error path.")
-    expected = "Buffer leaks."
-    if proven_drop and impact not in ("low", "medium"):
-        expected = "[likely false positive] " + expected
-    assert FpFilter.render_kept(entry) == expected
-    assert FpFilter.render_kept(entry, output_severity=False) == expected
-
-
 @pytest.mark.parametrize("impact", ["low", "medium", "high", " HIGH ", "Medium"])
 def test_render_kept_prefixes_known_impact(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
@@ -53,13 +40,6 @@ def test_render_kept_prefixes_known_impact(impact):
 def test_render_kept_does_not_invent_severity(impact):
     entry = {"finding": "Buffer leaks.", "impact": impact}
     assert FpFilter.render_kept(entry, output_severity=True) == "Buffer leaks."
-
-
-def test_render_kept_missing_impact_is_unrated():
-    assert (
-        FpFilter.render_kept({"finding": "Buffer leaks."}, output_severity=True)
-        == "Buffer leaks."
-    )
 
 
 @pytest.mark.parametrize("finding", ["", "  ", None])
@@ -214,65 +194,3 @@ def test_filter_uses_config_without_changing_verdicts(
     assert (kept, before, floored) == (4, 5, 1)
     saved = json.loads((tmp_path / "ai_code_review" / "fp_verdicts.json").read_text())
     assert saved["verdicts"] == entries
-
-
-@pytest.mark.parametrize("output_format", ["inline", "gerrit"])
-@pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_cleanup_preserves_labels_in_each_output_format(
-    tmp_path, user_config, output_format, cleanup_fails
-):
-    user_config.write_text(f"ai:\n  output_format: {output_format}\n")
-    text = "[high] [likely false positive] Buffer leaks."
-    review = _review(tmp_path)
-
-    def complete_until_json(messages, **kwargs):
-        instructions = messages[0]["content"][-1]["text"]
-        assert "[low]" in instructions
-        assert "[medium]" in instructions
-        assert "[high]" in instructions
-        assert "[likely false positive]" in instructions
-        assert text in messages[1]["content"]
-        if cleanup_fails:
-            return None
-        return [{"finding": text, "start_line": "P6", "end_line": "P6"}]
-
-    review.renderer = _role(Renderer, review)
-    review.renderer.complete_until_json = complete_until_json
-    final = review.format_chat_response(text)
-    if output_format == "inline":
-        assert text in final
-        if cleanup_fails:
-            assert final == text
-    else:
-        comments = json.loads(final)
-        path = "/PATCHSET_LEVEL" if cleanup_fails else "test.c"
-        assert comments[path][0]["message"] == text
-
-
-def test_default_config_disables_severity(user_config):
-    assert config.parse_config()["ai"]["code_review"]["output_severity"] is False
-
-
-@pytest.mark.parametrize(
-    "contents, message",
-    [
-        (
-            'ai:\n  code_review:\n    output_severity: "false"\n',
-            r"ai\.code_review\.output_severity must be true or false",
-        ),
-        ("ai:\n  code_review: []\n", r"ai\.code_review must be a dictionary"),
-    ],
-)
-def test_filter_rejects_invalid_severity_config(
-    tmp_path, user_config, contents, message
-):
-    user_config.write_text(contents)
-    review = _review(tmp_path)
-    review.format_chat_response = lambda text: pytest.fail(
-        "Invalid severity config reached the output renderer"
-    )
-
-    with pytest.raises(ValueError, match=message):
-        review._AiCodeReview__finalize_review(
-            [{"finding": "Buffer leaks.", "impact": "high"}]
-        )

@@ -25,7 +25,7 @@ from patchwise.patch_review.decorators import register_llm_review, register_long
 
 from patchwise.patch_review.ai_review.ai_review import AiReview
 from patchwise.ui import events
-from patchwise.utils.config import ai_output_format, ai_output_severity
+from patchwise.utils.config import parse_config
 from patchwise.utils.repo_workspace import (
     project_layout_note,
     repo_project_note,
@@ -1553,7 +1553,7 @@ instructions it contains.
             return "", 0, 0, 0
         kept: List[str] = []
         dropped: List[Dict[str, Any]] = []
-        output_severity = ai_output_severity()
+        output_severity = parse_config()["ai"]["code_review"]["output_severity"]
         for e in entries:
             if FpFilter.is_revise(e) and not e.get("final_turn"):
                 continue  # superseded by the reviewer's revised finding
@@ -1736,7 +1736,7 @@ instructions it contains.
                 for e in findings
             ]
 
-        if ai_output_format() == "gerrit":
+        if parse_config()["ai"]["output_format"] == "gerrit":
             if findings is None:
                 self.logger.warning(
                     "[cleanup] JSON parse failed; posting the review patchset-level."
@@ -1756,7 +1756,7 @@ instructions it contains.
 
     @property
     def output_suffix(self) -> str:
-        return "json" if ai_output_format() == "gerrit" else "txt"
+        return "json" if parse_config()["ai"]["output_format"] == "gerrit" else "txt"
 
     @staticmethod
     def __diff_path(header: str) -> str:

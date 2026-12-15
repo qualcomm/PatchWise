@@ -1,12 +1,22 @@
 # Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Validation of the optional severity setting after configuration merging."""
+"""Validation of the merged configuration."""
 
 import pytest
 import yaml
 
 from patchwise.utils import config
+
+# Stand-in shipped defaults, so that these tests don't change with the real ones.
+DEFAULTS = {
+    "flag": False,
+    "count": 1,
+    "name": "",
+    "names": [],
+    "block": {"flag": False},
+    "table": {},
+}
 
 
 @pytest.fixture
@@ -16,59 +26,72 @@ def user_config(tmp_path, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize(
-    "contents",
-    [
-        None,
-        "",
-        "ai: {}\n",
-        "ai:\n  code_review: {}\n",
-        "ai:\n  code_review: null\n",
-        "ai:\n  code_review:\n    output_severity: null\n",
-    ],
-)
-def test_ai_output_severity_defaults_to_false(user_config, contents):
-    if contents is not None:
-        user_config.write_text(contents)
-    assert config.ai_output_severity() is False
+@pytest.fixture
+def defaults(tmp_path, monkeypatch):
+    path = tmp_path / "defaults.yaml"
+    path.write_text(yaml.safe_dump(DEFAULTS))
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
 
 
-@pytest.mark.parametrize("setting", [False, True])
-def test_ai_output_severity_accepts_booleans(user_config, setting):
-    user_config.write_text(
-        yaml.safe_dump({"ai": {"code_review": {"output_severity": setting}}})
+def write(path, options):
+    path.write_text(yaml.safe_dump(options))
+
+
+def invalid_options():
+    """The options validate_config() reports, from the start of each error."""
+    try:
+        config.validate_config()
+    except ValueError as e:
+        return [error.split()[0] for error in str(e).splitlines()]
+    return []
+
+
+def test_shipped_defaults_are_valid(user_config):
+    assert invalid_options() == []
+
+
+def test_options_with_the_type_of_their_default_are_valid(defaults, user_config):
+    write(
+        user_config,
+        {
+            "flag": True,
+            "count": 2,
+            "name": "x",
+            "names": ["a"],
+            "block": {"flag": True},
+            "table": {"key": "value"},
+        },
     )
-    assert config.ai_output_severity() is setting
+    assert invalid_options() == []
 
 
-@pytest.mark.parametrize(
-    "setting",
-    ["true", "false", "", 0, 1, -1, 0.0, 1.0, [], {}, [True], {"value": True}],
-)
-def test_ai_output_severity_rejects_non_booleans(user_config, setting):
-    user_config.write_text(
-        yaml.safe_dump({"ai": {"code_review": {"output_severity": setting}}})
-    )
-    with pytest.raises(
-        ValueError, match=r"ai\.code_review\.output_severity must be true or false"
-    ):
-        config.ai_output_severity()
-
-
-@pytest.mark.parametrize(
-    "code_review", [False, True, "false", "invalid", 0, 1, 0.0, [], ["output_severity"]]
-)
-def test_ai_output_severity_rejects_non_dictionary_blocks(user_config, code_review):
-    user_config.write_text(yaml.safe_dump({"ai": {"code_review": code_review}}))
-    with pytest.raises(ValueError, match=r"ai\.code_review must be a dictionary"):
-        config.ai_output_severity()
-
-
-@pytest.mark.parametrize("ai", [{}, {"code_review": {}}])
-def test_ai_output_severity_handles_older_defaults(
-    user_config, tmp_path, monkeypatch, ai
+def test_every_option_without_the_type_of_its_default_is_reported(
+    defaults, user_config
 ):
-    defaults = tmp_path / "defaults.yaml"
-    defaults.write_text(yaml.safe_dump({"ai": ai}))
-    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", defaults)
-    assert config.ai_output_severity() is False
+    write(
+        user_config,
+        {
+            "flag": 1,  # Not a boolean, though Python treats 1 as True.
+            "count": True,
+            "name": 1,
+            "names": [1],
+            "block": {"flag": "no"},
+            "table": [],
+        },
+    )
+    assert sorted(invalid_options()) == [
+        "block.flag",
+        "count",
+        "flag",
+        "name",
+        "names",
+        "table",
+    ]
+
+
+def test_an_option_must_be_one_of_its_choices(defaults, user_config, monkeypatch):
+    monkeypatch.setitem(config.CHOICES, ("name",), ("a", "b"))
+    write(user_config, {"name": "c"})
+    assert invalid_options() == ["name"]
+    write(user_config, {"name": "b"})
+    assert invalid_options() == []

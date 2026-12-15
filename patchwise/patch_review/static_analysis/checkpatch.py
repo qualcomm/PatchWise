@@ -11,7 +11,7 @@ from patchwise.patch_review.decorators import (
 )
 from patchwise.utils.config import parse_config
 
-from .checkpatch_filter import filter_options, filter_report
+from .checkpatch_filter import filter_report
 from .static_analysis import StaticAnalysis
 
 
@@ -54,12 +54,10 @@ class Checkpatch(StaticAnalysis):
             desc="checkpatch",
         )
 
-        if not raw:
+        ai_filter = parse_config()["static_analysis"]["Checkpatch"]["ai_filter"]
+        if not raw or not ai_filter["enabled"]:
             return raw
         try:
-            enabled, model = filter_options(parse_config())
-            if not enabled:
-                return raw
             # Preserve root-commit support and use the same diff as checkpatch.
             diff = self.repo.git.show(self.commit.hexsha, format="", root=True)
             message = str(self.commit.message)
@@ -71,6 +69,7 @@ class Checkpatch(StaticAnalysis):
 
         def complete_json(messages, validate):
             agent = Agent(self.docker_manager.repo_path, self.docker_manager)
+            model = ai_filter["model"]
             return agent.complete_until_json(messages, validate, model=model)
 
         return filter_report(
