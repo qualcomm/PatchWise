@@ -16,7 +16,6 @@ from patchwise.patch_review.ai_agent import agent as agent_module
 from patchwise.patch_review.static_analysis import checkpatch as module
 from patchwise.patch_review.static_analysis.checkpatch import Checkpatch
 from patchwise.patch_review.static_analysis.checkpatch_filter import (
-    filter_options,
     parse_report,
 )
 from patchwise.utils import config
@@ -69,14 +68,12 @@ def review(monkeypatch, tmp_path, provider):
     return item
 
 
-def options(enabled=True, model=None):
-    result = {"enabled": enabled}
-    if model is not None:
-        result["model"] = model
-    return {"static_analysis": {"Checkpatch": {"ai_filter": result}}}
+def options(enabled=True, model=""):
+    ai_filter = {"enabled": enabled, "model": model}
+    return {"static_analysis": {"Checkpatch": {"ai_filter": ai_filter}}}
 
 
-@pytest.mark.parametrize("raw,cfg", [(RAW, {}), (RAW, options(False)), ("", options())])
+@pytest.mark.parametrize("raw,cfg", [(RAW, options(False)), ("", options())])
 def test_filter_inactive_does_not_prepare_context_or_call_model(
     review, monkeypatch, provider, raw, cfg
 ):
@@ -89,17 +86,8 @@ def test_filter_inactive_does_not_prepare_context_or_call_model(
 
 def test_shipped_default_disabled(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "USER_CONFIG_PATH", tmp_path / "missing")
-    assert filter_options(config.parse_config()) == (False, None)
-
-
-@pytest.mark.parametrize(
-    "cfg", [options("false"), options(1), options(True, ""), {"static_analysis": []}]
-)
-def test_bad_config_retains_original(review, monkeypatch, provider, cfg):
-    monkeypatch.setattr(module, "parse_config", lambda: cfg)
-    assert review.run() == RAW
-    review.repo.git.show.assert_not_called()
-    provider.assert_not_called()
+    ai_filter = config.parse_config()["static_analysis"]["Checkpatch"]["ai_filter"]
+    assert ai_filter["enabled"] is False
 
 
 @pytest.mark.parametrize(

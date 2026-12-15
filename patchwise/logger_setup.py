@@ -7,6 +7,7 @@ import os
 from typing import Dict
 
 from patchwise import SANDBOX_PATH
+from patchwise.utils.config import CHOICES
 
 LOG_PATH = os.path.join(SANDBOX_PATH, f"{__name__.split('.')[0]}.log")
 
@@ -72,7 +73,7 @@ def add_logging_arguments(
 ):
     parser_or_group.add_argument(
         "--log-level",
-        choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+        choices=CHOICES[("log_level",)],
         default=config["log_level"],
         help="Set the logging level. (default: %(default)s)",
     )

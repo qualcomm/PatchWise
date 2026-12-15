@@ -124,7 +124,7 @@ class Agent:
         self.seen_files: Set[str] = set()
 
         # Connect to the Redis ts-cache and set up the host-side index
-        blocklist = parse_config().get("indexing", {}).get("blocklist") or []
+        blocklist = parse_config()["indexing"]["blocklist"]
         self._ts_index = TsIndex(
             docker_manager=docker_manager, cache=TsCache(), blocklist=blocklist
         )
@@ -648,7 +648,7 @@ class Agent:
             ("Documentation/CodingStyle",             "Linux kernel coding style"),
             ("Documentation/SubmittingPatches",       ""),
         ]
-        blocklist = parse_config().get("indexing", {}).get("blocklist") or []
+        blocklist = parse_config()["indexing"]["blocklist"]
         for leaf, content_marker in sentinels:
             rg_args = ["rg", "-l"]
             for entry in blocklist:
@@ -1059,7 +1059,7 @@ class Agent:
             globs = [g.strip() for g in glob.split(",")] if glob else ["*.c", "*.h"]
             for g in globs:
                 rg_args += ["--glob", g]
-            blocklist = parse_config().get("indexing", {}).get("blocklist") or []
+            blocklist = parse_config()["indexing"]["blocklist"]
             for entry in blocklist:
                 rg_args += ["--glob", f"!{entry}"]
         rg_args += ["-e", pattern]

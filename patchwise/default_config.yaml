@@ -32,6 +32,9 @@ ai:
     #     models:
     #       openai/responses/Pro: "The Pro model"
     models: {}
+    # Reasoning-effort hint for reasoning models, e.g. "low", "medium" or
+    # "high". Empty uses the model's default.
+    reasoning_effort: ""
     # Accepts: "inline" or "gerrit".
     output_format: "inline"
     # Directory that holds the kernel Documentation/ tree, relative to
@@ -95,4 +98,5 @@ static_analysis:
         ai_filter:
             # Optional AI suppression of clear false positives. Failures keep raw output.
             enabled: false
-            # model: "openai/responses/Pro"  # defaults to the active AI model
+            # LiteLLM model string. Empty uses ai.model (or --model).
+            model: ""

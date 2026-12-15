@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, Union
 import blessed
 
 from patchwise.utils.config import (
+    CHOICES,
     DEFAULT_CONFIG_PATH,
     parse_config,
     read_from_config,
@@ -39,14 +40,6 @@ KeyPath = Tuple[str, ...]
 # defaults to {} but its entries are nested DeprecatedList objects
 # (mail_handler/config.py), which a single-string prompt would corrupt.
 FLAT_STRING_MAP_PATHS: FrozenSet[KeyPath] = frozenset({("ai", "models")})
-
-# Free-text keys whose value must come from a fixed set (matched case-insensitively,
-# stored in the canonical spelling). Mirrors the argparse choices for --log-level
-# and the validation in config.ai_output_format().
-ALLOWED_VALUES: Dict[KeyPath, Tuple[str, ...]] = {
-    ("log_level",): ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
-    ("ai", "output_format"): ("inline", "gerrit"),
-}
 
 # A label longer than the terminal width would wrap onto the next terminal row and
 # shift every row drawn below it, since a frame is plain lines with no per-row
@@ -326,8 +319,8 @@ def _validate_scalar(
     key_path: KeyPath, current: Any, text: str
 ) -> Tuple[Any, Optional[str]]:
     """Convert ``text`` to the type of ``current`` and check it against any
-    allowed-value set for ``key_path``. Returns ``(value, None)`` or
-    ``(None, error_message)``."""
+    config.CHOICES for ``key_path``, matched case-insensitively and stored in
+    the canonical spelling. Returns ``(value, None)`` or ``(None, error_message)``."""
     value: Any = text
     if isinstance(current, int):
         try:
@@ -340,11 +333,11 @@ def _validate_scalar(
         except ValueError:
             return None, f"'{text}' is not a valid number"
 
-    allowed = ALLOWED_VALUES.get(key_path)
-    if allowed is not None:
-        match = next((a for a in allowed if a.lower() == str(value).lower()), None)
+    choices = CHOICES.get(key_path)
+    if choices is not None:
+        match = next((c for c in choices if str(c).lower() == str(value).lower()), None)
         if match is None:
-            return None, f"must be one of: {', '.join(allowed)}"
+            return None, f"must be one of: {', '.join(map(str, choices))}"
         value = match
     return value, None
 
