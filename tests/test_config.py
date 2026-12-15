@@ -56,6 +56,31 @@ def test_shipped_defaults_are_valid(user_config):
     assert invalid_options() == []
 
 
+@pytest.mark.parametrize(
+    "contents",
+    [
+        None,
+        "",
+        "block: {}\n",
+        "block: null\n",
+        "block:\n  flag: null\n",
+        yaml.safe_dump(DEFAULTS),
+    ],
+    ids=["missing", "empty", "empty-block", "null-block", "null-option", "copy"],
+)
+def test_overrides_that_change_nothing_keep_the_default_config(
+    defaults, user_config, contents
+):
+    if contents is not None:
+        user_config.write_text(contents)
+    assert config.is_default_config()
+
+
+def test_a_changed_option_is_not_the_default_config(defaults, user_config):
+    write(user_config, {"flag": True})
+    assert not config.is_default_config()
+
+
 def test_options_with_the_type_of_their_default_are_valid(defaults, user_config):
     write(
         user_config,
