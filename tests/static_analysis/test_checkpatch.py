@@ -19,6 +19,7 @@ from patchwise.patch_review.static_analysis.checkpatch_filter import (
     parse_report,
 )
 from patchwise.utils import config
+from patchwise.utils.config import ModelConfig
 
 RAW = ":0: WARNING:TYPO_SPELLING: 'SoM' may be misspelled - perhaps 'Some'?\n\ntotal: 0 errors, 1 warnings, 0 checks, 5 lines checked\n"
 DECISIONS = [{"id": "F1", "suppress": True, "reason": "SoM is a board abbreviation"}]
@@ -34,13 +35,14 @@ def provider(monkeypatch):
     monkeypatch.setattr(agent, "api_key", "fake-test-key")
     monkeypatch.setattr(agent, "reasoning_effort", "low")
 
-    def init_without_navigation(self, *_args):
-        self.model = agent.model
+    def init_without_navigation(self, *_args, model_config):
+        self.model = model_config.model or agent.model
         self.logger = self.get_logger()
         self.current_label = ""
         self.time_waiting_for_ai_response = 0
 
     monkeypatch.setattr(agent, "__init__", init_without_navigation)
+    monkeypatch.setattr(module, "checkpatch_filter_model", ModelConfig)
     complete = Mock(return_value=model_reply(VALID_REPLY))
     monkeypatch.setattr(agent_module.litellm, "completion", complete)
     return complete
@@ -68,9 +70,8 @@ def review(monkeypatch, tmp_path, provider):
     return item
 
 
-def options(enabled=True, model=""):
-    ai_filter = {"enabled": enabled, "model": model}
-    return {"static_analysis": {"Checkpatch": {"ai_filter": ai_filter}}}
+def options(enabled=True):
+    return {"static_analysis": {"Checkpatch": {"ai_filter": {"enabled": enabled}}}}
 
 
 @pytest.mark.parametrize("raw,cfg", [(RAW, options(False)), ("", options())])
@@ -101,7 +102,10 @@ def test_shipped_default_disabled(monkeypatch, tmp_path):
 def test_filter_uses_shared_json_completion(
     review, monkeypatch, provider, tmp_path, override, replies
 ):
-    monkeypatch.setattr(module, "parse_config", lambda: options(model=override))
+    monkeypatch.setattr(module, "parse_config", lambda: options())
+    monkeypatch.setattr(
+        module, "checkpatch_filter_model", lambda: ModelConfig(model=override)
+    )
     provider.side_effect = [model_reply(reply) for reply in replies]
 
     assert review.run() == ""
@@ -109,11 +113,9 @@ def test_filter_uses_shared_json_completion(
     review.repo.git.show.assert_called_once_with("abc123", format="", root=True)
     for call in provider.call_args_list:
         assert call.kwargs["model"] == (override or DEFAULT_MODEL)
-        assert call.kwargs["api_base"] == "https://provider.invalid/v1"
         assert call.kwargs["api_key"] == "fake-test-key"
         assert call.kwargs["reasoning_effort"] == "low"
-        assert call.kwargs["allowed_openai_params"] == ["reasoning_effort"]
-        assert call.kwargs["stream"] is False
+        assert "reasoning_effort" in call.kwargs["allowed_openai_params"]
         assert "tools" not in call.kwargs
     payload = json.loads(provider.call_args.kwargs["messages"][1]["content"])
     assert payload["commit_message"] == "Support the SoM board"

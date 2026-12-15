@@ -258,7 +258,7 @@ def test_list_submenu_add_then_delete_rebuilds_items_correctly():
 
 
 def test_populate_map_submenu_lists_entries_and_add_control():
-    node = {"models": {"openai/Pro": "GPT-5"}}
+    node = {"models": {"opus": {"model": "anthropic/claude-opus-5-5", "provider": ""}}}
     key_path = ("ai", "models")
     defaults_root = {"ai": {"models": {}}}
 
@@ -268,7 +268,7 @@ def test_populate_map_submenu_lists_entries_and_add_control():
     )
 
     assert [i.text for i in submenu.items] == [
-        "openai/Pro = GPT-5  (user)",
+        "opus = {model: anthropic/claude-opus-5-5, provider: }  (user)",
         "Add new item...",
         "Restore Defaults",
     ]
@@ -287,34 +287,42 @@ def test_map_add_item_persists_new_key_value():
     assert "Add new item" in add_item.text
 
     with (
+        # A text field and a field that names an ai.providers entry.
+        patch.dict(config_tui.MAP_ENTRY_FIELDS, {key_path: ("model", "provider")}),
         patch.object(
-            config_tui,
-            "_prompt_text",
-            side_effect=["claude-opus-4-6", "Claude Opus 4.6"],
+            config_tui, "_prompt_text", side_effect=["opus", "anthropic/claude-opus"]
         ),
+        patch.object(config_tui, "_choose_name", return_value="anthropic") as choose,
         patch.object(config_tui, "update_user_config") as mock_update,
     ):
         add_item.action()
 
-    assert node["models"] == {"claude-opus-4-6": "Claude Opus 4.6"}
-    mock_update.assert_called_once_with(
-        ("ai", "models", "claude-opus-4-6"), "Claude Opus 4.6"
-    )
-    assert [i.text for i in submenu.items] == [
-        "claude-opus-4-6 = Claude Opus 4.6  (user)",
+    choose.assert_called_once_with(("ai", "models", "opus", "provider"), "")
+    entry = {"model": "anthropic/claude-opus", "provider": "anthropic"}
+    assert node["models"] == {"opus": entry}
+    mock_update.assert_called_once_with(("ai", "models", "opus"), entry)
+    assert submenu.items[0].text.startswith("opus = ")
+    assert [i.text for i in submenu.items[1:]] == [
         "Add new item...",
         "Restore Defaults",
     ]
 
 
-def test_build_menu_builds_map_item_for_flat_string_map_path():
-    tree = {"ai": {"models": {"openai/Pro": "GPT-5"}}}
+def test_build_menu_builds_map_item_for_map_entry_path():
+    tree = {
+        "ai": {
+            "models": {"opus": {"model": "anthropic/claude-opus-5-5", "provider": ""}}
+        }
+    }
     menu = config_tui._build_menu(tree, tree, (), "root", {})
 
     ai_menu = menu.items[0].submenu
     models_item = ai_menu.items[0]
     assert models_item.submenu is not None
-    assert models_item.submenu.items[0].text == "openai/Pro = GPT-5  (default)"
+    assert (
+        models_item.submenu.items[0].text
+        == "opus = {model: anthropic/claude-opus-5-5, provider: }  (default)"
+    )
 
 
 def test_restore_defaults_confirmed_resets_list_and_persists():
@@ -366,7 +374,7 @@ def test_restore_defaults_not_confirmed_leaves_list_untouched():
 
 
 def test_restore_defaults_on_map_resets_entries_and_persists():
-    node = {"models": {"openai/Pro": "GPT-5", "claude": "Opus"}}
+    node = {"models": {"opus": {"model": "anthropic/claude-opus-5-5", "provider": ""}}}
     key_path = ("ai", "models")
     defaults_root = {"ai": {"models": {}}}
 

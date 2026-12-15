@@ -110,7 +110,7 @@
 
 PatchWise merges [`patchwise/default_config.yaml`](patchwise/default_config.yaml) (shipped defaults) under `~/.config/patchwise_config.yaml` (user overrides) — see that file for all available options. Run `patchwise --config` for an interactive menuconfig-style TUI to browse and edit these options instead of hand-editing the YAML.
 
-PatchWise checks the merged configuration before it starts, lists every invalid option and exits: each option must have the type of its shipped default. `patchwise --config` still opens, so you can fix them there.
+PatchWise checks the merged configuration before it starts, lists every invalid option and exits: each option must have the type of its shipped default, and a name must refer to an existing `ai.models` or `ai.providers` entry. `patchwise --config` still opens, so you can fix them there.
 
 ## Usage
 
@@ -340,7 +340,31 @@ option does not change which findings are kept or dropped.
 After merging defaults and user overrides, `output_severity` must be a boolean
 (`true` or `false`, without quotes).
 
-Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filtering of Checkpatch false positives (off by default).
+To run code-review agents on different models, name each provider once under
+`ai.providers` and each model under `ai.models`, then pick one model per agent
+under `ai.code_review`, or pick them in `patchwise --config`:
+
+```yaml
+ai:
+  providers:
+    anthropic:
+      url: https://api.anthropic.com
+      api_key: "..."      # empty: the provider's usual environment variable
+  models:
+    claude-opus-5-5:
+      model: anthropic/claude-opus-5-5
+      provider: anthropic
+      reasoning_effort: high  # empty: uses ai.reasoning_effort
+    gpt-6-luna:
+      model: openai/responses/gpt-6-luna  # no provider: uses ai.provider
+  code_review:
+    subsystem_selector: gpt-6-luna
+    reviewer: claude-opus-5-5
+```
+
+The agents are `subsystem_selector`, `planner`, `critic`, `reviewer`, `fp_filter` and `renderer`.
+
+Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filtering of Checkpatch false positives (off by default). Its `model` names an `ai.models` entry too.
 
 ## Command-Line Options
 

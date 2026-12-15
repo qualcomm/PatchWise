@@ -19,18 +19,30 @@ git_committer:
 ai:
     model: "openai/responses/Pro"
     provider: "https://api.openai.com/v1"
-    # Additional HTTP headers passed to the configured AI provider.
+    # Additional HTTP headers passed to ai.provider.
     extra_headers: {}
-    # API key for the AI model API. Leave empty to fall back to the provider's
+    # API key for ai.provider. Leave empty to fall back to the provider's
     # usual environment variable (e.g. OPENAI_API_KEY). Override in
     # ~/.config/patchwise_config.yaml.
     api_key: ""
-    # Maps LiteLLM model strings to human-friendly display names shown in
-    # mail replies (see get_model_name()). Override in
-    # ~/.config/patchwise_config.yaml, e.g.:
-    #   ai:
-    #     models:
-    #       openai/responses/Pro: "The Pro model"
+    # Providers the ai.models entries can use, by name, each with its own
+    # url, api_key and extra_headers. An empty api_key falls back to the
+    # provider's usual environment variable. E.g.:
+    #   providers:
+    #     anthropic:
+    #       url: "https://api.anthropic.com"
+    #       api_key: ""
+    #       extra_headers: {}
+    providers: {}
+    # Models the agents can pick, by name. Mail replies also show a model by
+    # this name. The provider names an ai.providers entry; empty uses
+    # ai.provider, ai.api_key and ai.extra_headers. An empty reasoning_effort
+    # uses ai.reasoning_effort. E.g.:
+    #   models:
+    #     opus:
+    #       model: "anthropic/claude-opus-5-5"
+    #       provider: "anthropic"
+    #       reasoning_effort: "high"
     models: {}
     # Reasoning-effort hint for reasoning models, e.g. "low", "medium" or
     # "high". Empty uses the model's default.
@@ -44,6 +56,22 @@ ai:
     code_review:
         # Prefix findings with the filter's low/medium/high impact rating.
         output_severity: false
+        # Each agent's model: the name of an ai.models entry. Empty uses
+        # ai.model, ai.provider and ai.reasoning_effort (or --model,
+        # --provider and --reasoning-effort).
+
+        # Picks the subsystem review guides that apply to the change.
+        subsystem_selector: ""
+        # Splits the change into the analysis angles to review.
+        planner: ""
+        # Refines the plan against the defect taxonomy and subsystem guides.
+        critic: ""
+        # Reviews the change and records evidence-backed findings.
+        reviewer: ""
+        # Proves or drops each finding against the false-positive guide.
+        fp_filter: ""
+        # Maps the kept findings onto patch lines for the final review.
+        renderer: ""
 # Shown once before the first review, asking the user to confirm their API key
 # may be used. Suppressed permanently once "Yes. Don't show again" is chosen.
 api_key_disclaimer:
@@ -98,5 +126,7 @@ static_analysis:
         ai_filter:
             # Optional AI suppression of clear false positives. Failures keep raw output.
             enabled: false
-            # LiteLLM model string. Empty uses ai.model (or --model).
+            # The name of an ai.models entry. Empty uses ai.model, ai.provider
+            # and ai.reasoning_effort (or --model, --provider and
+            # --reasoning-effort).
             model: ""

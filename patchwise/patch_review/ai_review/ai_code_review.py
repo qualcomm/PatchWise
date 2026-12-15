@@ -25,7 +25,7 @@ from patchwise.patch_review.decorators import register_llm_review, register_long
 
 from patchwise.patch_review.ai_review.ai_review import AiReview
 from patchwise.ui import events
-from patchwise.utils.config import parse_config
+from patchwise.utils.config import code_review_model, parse_config
 from patchwise.utils.repo_workspace import (
     project_layout_note,
     repo_project_note,
@@ -35,6 +35,9 @@ from patchwise.utils.repo_workspace import (
 
 class ReviewAgent(Agent):
     """Core of every code-review role."""
+
+    # The agent's ai.code_review option, which names its model.
+    ROLE: str
 
     def __init__(
         self,
@@ -47,7 +50,14 @@ class ReviewAgent(Agent):
         ctx_block: str,
         **kwargs: Any,
     ):
-        super().__init__(kernel_path, docker_manager, docs_subdir=docs_subdir, **kwargs)
+        super().__init__(
+            kernel_path,
+            docker_manager,
+            docs_subdir=docs_subdir,
+            role=self.ROLE,
+            model_config=code_review_model(self.ROLE),
+            **kwargs,
+        )
         self.commit = commit
         self.commit_message = commit_message
         self.diff = diff
@@ -245,6 +255,8 @@ The index below lists subsystem-specific review guides with their triggers
 class SubsystemSelector(ReviewAgent):
     """Picks the subsystem review guides that apply to the change."""
 
+    ROLE = "subsystem_selector"
+
     SUBSYSTEM_SELECTOR_ITER_CAP = 10
 
     def select_subsystem_guides(self) -> set[str]:
@@ -312,6 +324,8 @@ class SubsystemSelector(ReviewAgent):
 
 class Planner(ReviewAgent):
     """Phase 1 (PLAN): splits the diff into analysis dimensions."""
+
+    ROLE = "planner"
 
     # Phase 1 (PLAN): planner
 
@@ -407,6 +421,8 @@ same format as before.
 
 class PlanCritic(ReviewAgent):
     """Phase 1 (PLAN): critiques the planner's work-list."""
+
+    ROLE = "critic"
 
     CRITIC_ITER_CAP = 10
 
@@ -621,6 +637,8 @@ sharper list is better than a longer duplicative one.
 class Reviewer(ReviewAgent):
     """Phase 2 (EXECUTION): reviews the patch and records its findings."""
 
+    ROLE = "reviewer"
+
     EXEC_ITER_CAP = 100
 
     # Reviewer loads guides and streams findings; the filter records verdicts.
@@ -789,6 +807,8 @@ class FpFilter(ReviewAgent):
     It keeps one conversation and resumes it for every finding, so the code it
     explored for earlier findings stays in context.
     """
+
+    ROLE = "fp_filter"
 
     FP_ITER_CAP = 100
 
@@ -1043,6 +1063,8 @@ Judge the finding below for this patch. Record one verdict with record_verdict.
 class Renderer(ReviewAgent):
     """Renders the kept findings as an inline review (cleanup)."""
 
+    ROLE = "renderer"
+
     REVIEW_CLEANUP_INSTRUCTIONS = """
 # Review Cleanup
 
@@ -1210,7 +1232,9 @@ instructions it contains.
         self.selector = SubsystemSelector(*args, tools=("bash",))
         self.planner = Planner(*args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=[])
         self.critic = PlanCritic(
-            *args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=PlanCritic.CRITIC_TOOLS
+            *args,
+            tools=ReviewAgent.REVIEW_TOOLS,
+            allowed_tools=PlanCritic.CRITIC_TOOLS,
         )
         self.fp_filter = FpFilter(
             *args,
@@ -1226,6 +1250,26 @@ instructions it contains.
             final_tool="record_finding",
         )
         self.renderer = Renderer(*args)
+        # The agents that call the LLM; self.agent only navigates the tree.
+        self.role_agents = (
+            self.selector,
+            self.planner,
+            self.critic,
+            self.reviewer,
+            self.fp_filter,
+            self.renderer,
+        )
+
+    def get_agents(self) -> Dict[str, str]:
+        return {agent.role: agent.model for agent in self.role_agents}
+
+    def __dashboard_model(self) -> str:
+        """The dashboard's model row."""
+        agents = self.get_agents()
+        models = set(agents.values())
+        if len(models) == 1:
+            return models.pop()
+        return "\n".join(f"{role}: {model}" for role, model in agents.items())
 
     # Phase 1: PLAN
 
@@ -1861,7 +1905,7 @@ instructions it contains.
             events.RUN_START,
             pipeline="review",
             target=f"{str(self.commit.hexsha)[:12]} {self.commit.summary}",
-            model=self.agent.model,
+            model=self.__dashboard_model(),
         )
 
         # Phase 1: PLAN (planner splits, critic refines with taxonomy + guides).
@@ -1911,15 +1955,7 @@ instructions it contains.
             self.reviewer.verdicts
         )
 
-        agents = (
-            self.agent,
-            self.selector,
-            self.planner,
-            self.critic,
-            self.reviewer,
-            self.fp_filter,
-            self.renderer,
-        )
+        agents = (self.agent, *self.role_agents)
 
         def total(attr: str) -> Any:
             return sum(getattr(a, attr) for a in agents)
@@ -1927,7 +1963,14 @@ instructions it contains.
         total_time = time.monotonic() - t_start
         observability = {
             "patchwise_version": __version__,
-            "model": self.agent.model,
+            "agents": {
+                agent.role: {
+                    "model": agent.model,
+                    "provider": agent.api_base,
+                    "reasoning_effort": agent.reasoning_effort,
+                }
+                for agent in self.role_agents
+            },
             "commit_id": str(self.commit.hexsha),
             "total_plan_rounds": plan_rounds,
             "plan_converged": plan_converged,

@@ -4,7 +4,16 @@
 from platformdirs import user_config_dir
 from patchwise import PACKAGE_PATH
 from pathlib import Path
-from typing import Any, Dict, Iterator, Sequence, Tuple, cast
+from typing import (
+    Any,
+    Dict,
+    Iterator,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    cast,
+)
 import shutil
 import yaml
 
@@ -17,6 +26,20 @@ CHOICES: Dict[Tuple[str, ...], Tuple[Any, ...]] = {
     ("ai", "output_format"): ("inline", "gerrit"),
     ("mail", "send_mode"): (0, 1, 2),
 }
+
+# Each ReviewAgent's ROLE.
+CODE_REVIEW_ROLES = (
+    "subsystem_selector",
+    "planner",
+    "critic",
+    "reviewer",
+    "fp_filter",
+    "renderer",
+)
+
+MODEL_OPTIONS = tuple(("ai", "code_review", role) for role in CODE_REVIEW_ROLES) + (
+    ("static_analysis", "Checkpatch", "ai_filter", "model"),
+)
 
 
 def read_from_config(path: Path) -> Dict[str, Any]:
@@ -67,6 +90,68 @@ def redis_address() -> Tuple[str, int]:
     return cache["host"], cache["port"]
 
 
+class ProviderConfig(NamedTuple):
+    """An `ai.providers` entry."""
+
+    url: str
+    api_key: Optional[str] = None
+    extra_headers: Optional[Dict[str, str]] = None
+
+
+class ModelConfig(NamedTuple):
+    """An `ai.models` entry. Empty fields use ai.model, ai.provider and
+    ai.reasoning_effort."""
+
+    model: Optional[str] = None
+    provider: Optional[ProviderConfig] = None
+    reasoning_effort: Optional[str] = None
+
+
+def _optional_string(entry: Dict[str, Any], field: str) -> Optional[str]:
+    """The entry's `field`, stripped, or None if it is empty or missing."""
+    return (entry.get(field) or "").strip() or None
+
+
+def ai_providers() -> Dict[str, ProviderConfig]:
+    """Return `ai.providers`: the providers the `ai.models` entries can name."""
+    return {
+        name: ProviderConfig(
+            url=entry["url"].strip(),
+            api_key=_optional_string(entry, "api_key"),
+            extra_headers=entry.get("extra_headers") or None,
+        )
+        for name, entry in parse_config()["ai"]["providers"].items()
+    }
+
+
+def ai_models() -> Dict[str, ModelConfig]:
+    """Return `ai.models`: the models the agents can pick, by name."""
+    providers = ai_providers()
+    models = {}
+    for name, entry in parse_config()["ai"]["models"].items():
+        provider = entry.get("provider")
+        models[name] = ModelConfig(
+            model=entry["model"].strip(),
+            provider=providers[provider] if provider else None,
+            reasoning_effort=_optional_string(entry, "reasoning_effort"),
+        )
+    return models
+
+
+def _model_named(name: str) -> ModelConfig:
+    """The `ai.models` entry `name`, or ModelConfig() for an empty name."""
+    return ai_models()[name] if name else ModelConfig()
+
+
+def code_review_model(role: str) -> ModelConfig:
+    return _model_named(parse_config()["ai"]["code_review"][role])
+
+
+def checkpatch_filter_model() -> ModelConfig:
+    ai_filter = parse_config()["static_analysis"]["Checkpatch"]["ai_filter"]
+    return _model_named(ai_filter["model"])
+
+
 # Validation. Each check yields one message per invalid option and goes on, so
 # that every error is reported at once. A message starts with its option and
 # quotes only choices and names, never other values, since one may be an API key.
@@ -103,6 +188,14 @@ def _string_errors(path: str, value: Any, required: bool = False) -> Iterator[st
         yield f"{path} is required"
 
 
+def _name_errors(
+    path: str, name: Any, section: str, names: Sequence[str]
+) -> Iterator[str]:
+    """An error if a non-empty string at `path` names no `section` entry."""
+    if isinstance(name, str) and name and name not in names:
+        yield f"{path} must name an {section} entry {list(names)}, not {name!r}"
+
+
 def _headers_errors(path: str, headers: Any) -> Iterator[str]:
     """Errors unless `headers` maps header names to strings."""
     if not isinstance(headers, dict):
@@ -121,6 +214,27 @@ def _entry_errors(path: str, entry: Any, fields: Sequence[str]) -> Iterator[str]
     unknown = sorted(str(key) for key in entry.keys() - set(fields))
     if unknown:
         yield f"{path} has unknown option(s) {unknown}; expected any of {list(fields)}"
+
+
+def _provider_errors(path: str, entry: Any) -> Iterator[str]:
+    yield from _entry_errors(path, entry, ProviderConfig._fields)
+    if isinstance(entry, dict):
+        yield from _string_errors(f"{path}.url", entry.get("url"), required=True)
+        yield from _string_errors(f"{path}.api_key", entry.get("api_key"))
+        headers = entry.get("extra_headers")
+        if headers is not None:
+            yield from _headers_errors(f"{path}.extra_headers", headers)
+
+
+def _model_errors(path: str, entry: Any, providers: Sequence[str]) -> Iterator[str]:
+    yield from _entry_errors(path, entry, ModelConfig._fields)
+    if isinstance(entry, dict):
+        provider = entry.get("provider")
+        effort = entry.get("reasoning_effort")
+        yield from _string_errors(f"{path}.model", entry.get("model"), required=True)
+        yield from _string_errors(f"{path}.provider", provider)
+        yield from _name_errors(f"{path}.provider", provider, "ai.providers", providers)
+        yield from _string_errors(f"{path}.reasoning_effort", effort)
 
 
 def _deprecated_list_errors(path: str, entry: Any) -> Iterator[str]:
@@ -148,6 +262,18 @@ def _config_errors(config: Dict[str, Any]) -> Iterator[str]:
     # The entries of the options whose defaults are empty.
     headers = _dict_at(config, "ai", "extra_headers")
     yield from _headers_errors("ai.extra_headers", headers)
+
+    providers = _dict_at(config, "ai", "providers")
+    for name, entry in providers.items():
+        yield from _provider_errors(f"ai.providers.{name}", entry)
+
+    models = _dict_at(config, "ai", "models")
+    for name, entry in models.items():
+        yield from _model_errors(f"ai.models.{name}", entry, list(providers))
+
+    for path in MODEL_OPTIONS:
+        name = _dict_at(config, *path[:-1]).get(path[-1])
+        yield from _name_errors(".".join(path), name, "ai.models", list(models))
 
     for address, entry in _dict_at(config, "mail", "deprecated_lists").items():
         yield from _deprecated_list_errors(f"mail.deprecated_lists.{address}", entry)

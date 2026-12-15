@@ -4,6 +4,7 @@
 from pathlib import Path
 import re
 import textwrap
+from typing import Dict
 
 from pygments.lexers import CLexer
 from pygments.token import Token
@@ -16,6 +17,10 @@ from patchwise.patch_review.patch_review import PatchReview
 class AiReview(PatchReview):
 
     CODE_TOKEN_RATIO = 0.5
+
+    def get_agents(self) -> Dict[str, str]:
+        """The model of each agent that calls the LLM, keyed by its role."""
+        return {self.agent.role: self.agent.model}
 
     @staticmethod
     def _is_c_code(text: str) -> bool:
@@ -195,6 +200,7 @@ class AiReview(PatchReview):
             self.docker_manager,
             tools=NAVIGATION_TOOLS,
             allowed_tools=allowed_tools,
+            role=type(self).__name__,
         )
 
         self.diff = self.repo.git.diff(self.commit.parents[0], self.commit).strip()
