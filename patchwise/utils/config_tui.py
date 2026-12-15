@@ -55,8 +55,9 @@ ALLOWED_VALUES: Dict[KeyPath, Tuple[str, ...]] = {
 LABEL_COLUMN = 2
 FALLBACK_LABEL_WIDTH = 76
 
-# Rows reserved below the item list: one blank separator, then up to this many
-# wrapped lines of the current item's description.
+# Rows reserved below the item list: one blank separator, then at least this
+# many lines of the current item's description, or as many as the longest
+# description in the menu needs, up to half the screen.
 DESCRIPTION_LINES = 3
 
 # Matches a "key:" or "key: value" line in default_config.yaml, capturing its
@@ -85,7 +86,9 @@ def _parse_descriptions(yaml_path) -> Dict[KeyPath, str]:
                 pending = []
                 continue
             if stripped.startswith("#"):
-                pending.append(stripped.lstrip("#").strip())
+                # Keep the text's own indentation, e.g. of a YAML example.
+                text = stripped[1:]
+                pending.append(text[1:] if text.startswith(" ") else text)
                 continue
             match = _KEY_LINE_RE.match(line)
             if match is None or stripped.startswith("-"):
@@ -98,7 +101,7 @@ def _parse_descriptions(yaml_path) -> Dict[KeyPath, str]:
             key_path = tuple(k for _, k in stack) + (key,)
             stack.append((indent, key))
             if pending:
-                descriptions[key_path] = " ".join(pending)
+                descriptions[key_path] = "\n".join(pending)
             pending = []
     return descriptions
 
@@ -209,6 +212,16 @@ def _leaf_label_fn(
     return _label
 
 
+def _description_lines(menu: Menu, item: Item, width: int) -> List[str]:
+    """The description of ``item``, each of its lines wrapped to ``width``."""
+    description = menu.descriptions.get(item.key_path, "") if item.key_path else ""
+    return [
+        wrapped
+        for line in description.splitlines()
+        for wrapped in textwrap.wrap(line, width) or [""]
+    ]
+
+
 def _render_frame(term: "blessed.Terminal", menu: Menu) -> str:
     """Build one full-screen frame for ``menu`` as a plain string, sized off the
     terminal's *current* height/width. Called fresh on every loop iteration, so a
@@ -220,7 +233,16 @@ def _render_frame(term: "blessed.Terminal", menu: Menu) -> str:
     lines: List[str] = [term.reverse(menu.title), term.bold(menu.subtitle), ""]
     header_rows = len(lines)
     footer_rows = 1
-    reserved_below_items = 1 + DESCRIPTION_LINES + footer_rows
+    descriptions = [
+        _description_lines(menu, item, max(width - LABEL_COLUMN, 10))
+        for item in menu.items
+    ]
+    # Sized for the whole menu, so the list keeps its height as the selection moves.
+    description_rows = min(
+        max([DESCRIPTION_LINES] + [len(lines) for lines in descriptions]),
+        max(height // 2, DESCRIPTION_LINES),
+    )
+    reserved_below_items = 1 + description_rows + footer_rows
     available = max(height - header_rows - reserved_below_items, 1)
 
     top = 0
@@ -238,14 +260,8 @@ def _render_frame(term: "blessed.Terminal", menu: Menu) -> str:
         lines.append("")
 
     lines.append("")
-    key_path = menu.items[menu.current_option].key_path if menu.items else None
-    description = menu.descriptions.get(key_path, "") if key_path else ""
-    desc_lines = (
-        textwrap.wrap(description, max(width - LABEL_COLUMN, 10))[:DESCRIPTION_LINES]
-        if description
-        else []
-    )
-    for i in range(DESCRIPTION_LINES):
+    desc_lines = descriptions[menu.current_option] if menu.items else []
+    for i in range(description_rows):
         lines.append(desc_lines[i] if i < len(desc_lines) else "")
 
     lines.append("↑/↓ Move  Enter Select  Esc/← Back  q Quit")
