@@ -198,7 +198,7 @@ def test_parse_descriptions_collects_comment_above_key(tmp_path):
 
     descriptions = config_tui._parse_descriptions(yaml_path)
 
-    assert descriptions[("top", "nested")] == "First line. Second line."
+    assert descriptions[("top", "nested")] == "First line.\nSecond line."
     assert ("top", "no_comment") not in descriptions
 
 
