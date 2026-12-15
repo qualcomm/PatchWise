@@ -84,6 +84,11 @@ def parse_config() -> Dict[str, Any]:
     return _merge_overrides(default_options, user_options)
 
 
+def is_default_config() -> bool:
+    """Whether patchwise hasn't been configured yet."""
+    return parse_config() == read_from_config(DEFAULT_CONFIG_PATH)
+
+
 def redis_address() -> Tuple[str, int]:
     """Return the ts-cache Redis (host, port) from `indexing.cache`."""
     cache = parse_config()["indexing"]["cache"]

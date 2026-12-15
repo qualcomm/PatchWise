@@ -28,7 +28,12 @@ from .patch_review import (
     review_commit,
 )
 from patchwise.patch_review.ai_agent import add_ai_arguments, apply_ai_args
-from .utils.config import parse_config, update_user_config, validate_config
+from .utils.config import (
+    is_default_config,
+    parse_config,
+    update_user_config,
+    validate_config,
+)
 from .utils.tui import display_prompt_with_options
 
 logger = logging.getLogger(__name__)
@@ -256,12 +261,32 @@ def run_local_mode(args: argparse.Namespace) -> None:
             logger.info(f"Saved {fix_name} results to {output_file}")
 
 
+def _in_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def run_config_mode() -> None:
+    """Entry point for `patchwise --config`."""
+    from patchwise.utils.config_tui import run_config_editor
+
+    if not _in_terminal():
+        raise SystemExit(
+            "The configuration editor requires an interactive terminal. "
+            "Run patchwise --config in a terminal, or edit "
+            "~/.config/patchwise_config.yaml directly."
+        )
+    run_config_editor()
+
+
 def main():
     wants_help_or_version = bool(
         {"-h", "--help", "-v", "--version"} & set(sys.argv[1:])
     )
     wants_dashboard = "--stats" in sys.argv[1:]
     wants_config_editor = "--config" in sys.argv[1:]
+    wants_review_or_rca = not (
+        wants_help_or_version or wants_dashboard or wants_config_editor
+    )
 
     # Before anything reads the config, so that a broken option stops patchwise
     # here rather than part-way through a run. --config opens anyway, to fix it.
@@ -272,15 +297,16 @@ def main():
             errors = "".join(f"\n  - {error}" for error in str(e).splitlines())
             raise SystemExit(f"Invalid configuration:{errors}")
 
+    if wants_review_or_rca and is_default_config():
+        if not _in_terminal():
+            raise SystemExit("Configuration needed: run patchwise --config first.")
+        run_config_mode()
+        return
+
     config = parse_config()
     api_key_conf = config["api_key_disclaimer"]
 
-    if (
-        not api_key_conf["no_reprompt"]
-        and not wants_help_or_version
-        and not wants_dashboard
-        and not wants_config_editor
-    ):
+    if wants_review_or_rca and not api_key_conf["no_reprompt"]:
         selected_option = display_prompt_with_options(
             api_key_conf["message"], api_key_conf["options"]
         )
@@ -298,17 +324,8 @@ def main():
         run_dashboard_mode(args)
         return
 
-    # The config editor only reads/writes user_config.yaml — no Docker, no API key.
     if args.config:
-        from patchwise.utils.config_tui import run_config_editor
-
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
-            raise SystemExit(
-                "The configuration editor requires an interactive terminal. "
-                "Run patchwise --config in a terminal, or edit "
-                "~/.config/patchwise_config.yaml directly."
-            )
-        run_config_editor()
+        run_config_mode()
         return
 
     check_docker_available()

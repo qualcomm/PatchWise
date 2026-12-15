@@ -110,6 +110,8 @@
 
 PatchWise merges [`patchwise/default_config.yaml`](patchwise/default_config.yaml) (shipped defaults) under `~/.config/patchwise_config.yaml` (user overrides) — see that file for all available options. Run `patchwise --config` for an interactive menuconfig-style TUI to browse and edit these options instead of hand-editing the YAML.
 
+Until you change an option, running a review, `--mail` or `--rca` opens `patchwise --config` instead (or, outside a terminal, exits asking you to run it first).
+
 PatchWise checks the merged configuration before it starts, lists every invalid option and exits: each option must have the type of its shipped default, and a name must refer to an existing `ai.models` or `ai.providers` entry. `patchwise --config` still opens, so you can fix them there.
 
 ## Usage
