@@ -526,7 +526,6 @@ site. Then end your turn with your final root cause, mechanism, and fix
             )
         self.maintainer.run_agent_loop(
             maintainer_messages,
-            force_tool_usage=False,
             max_iterations=max_iter,
         )
         verdict = self.maintainer.complete_until_json(
@@ -573,7 +572,6 @@ site. Then end your turn with your final root cause, mechanism, and fix
             )
             out = self.agent.run_agent_loop(
                 messages,
-                force_tool_usage=True,
                 max_iterations=remaining,
                 label=label,
             )
