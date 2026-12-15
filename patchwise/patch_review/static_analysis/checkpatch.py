@@ -9,7 +9,7 @@ from patchwise.patch_review.decorators import (
     register_short_review,
     register_static_analysis_review,
 )
-from patchwise.utils.config import parse_config
+from patchwise.utils.config import checkpatch_filter_model, parse_config
 
 from .checkpatch_filter import filter_report
 from .static_analysis import StaticAnalysis
@@ -68,9 +68,12 @@ class Checkpatch(StaticAnalysis):
             return raw
 
         def complete_json(messages, validate):
-            agent = Agent(self.docker_manager.repo_path, self.docker_manager)
-            model = ai_filter["model"]
-            return agent.complete_until_json(messages, validate, model=model)
+            agent = Agent(
+                self.docker_manager.repo_path,
+                self.docker_manager,
+                model_config=checkpatch_filter_model(),
+            )
+            return agent.complete_until_json(messages, validate)
 
         return filter_report(
             raw,

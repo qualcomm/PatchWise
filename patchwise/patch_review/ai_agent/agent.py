@@ -30,7 +30,7 @@ from patchwise.patch_review.ai_review.review_prompts import (
 from patchwise.patch_review.ai_review.ts_cache import TsCache
 from patchwise.patch_review.ai_review.ts_indexer import TsIndex
 from patchwise.ui import events
-from patchwise.utils.config import parse_config
+from patchwise.utils.config import ModelConfig, parse_config
 from patchwise.utils.decorators import retry
 
 urllib3.disable_warnings()
@@ -108,6 +108,8 @@ class Agent:
         tools: Sequence[str] = (),
         allowed_tools: Optional[Sequence[str]] = None,
         final_tool: Optional[str] = None,
+        role: Optional[str] = None,
+        model_config: ModelConfig = ModelConfig(),
     ):
         self._tools = tuple(tools)
         self._allowed_tools = (
@@ -115,7 +117,15 @@ class Agent:
         )
         self._final_tool = final_tool
         self._validate_tools()
-        self.model = Agent.model
+        self.role = role
+        # Empty fields keep the class's model config.
+        self.model = model_config.model or Agent.model
+        self.reasoning_effort = model_config.reasoning_effort or Agent.reasoning_effort
+        provider = model_config.provider
+        if provider is not None:
+            self.api_base = provider.url
+            self.api_key = provider.api_key
+            self.extra_headers = provider.extra_headers
         os.environ["OTEL_SDK_DISABLED"] = "true"
         litellm.client_session = httpx.Client(verify=False)
         self.logger = self.get_logger()
@@ -212,15 +222,15 @@ class Agent:
             )
         else:
             kwargs.pop("tool_choice", None)
-        kwargs.setdefault("model", Agent.model)
-        kwargs.setdefault("api_base", Agent.api_base)
-        kwargs.setdefault("api_key", Agent.api_key)
-        configured_headers = Agent.extra_headers or {}
+        kwargs.setdefault("model", self.model)
+        kwargs.setdefault("api_base", self.api_base)
+        kwargs.setdefault("api_key", self.api_key)
+        configured_headers = self.extra_headers or {}
         request_headers = kwargs.get("extra_headers") or {}
         if configured_headers or request_headers:
             kwargs["extra_headers"] = {**configured_headers, **request_headers}
-        if Agent.reasoning_effort:
-            kwargs.setdefault("reasoning_effort", Agent.reasoning_effort)
+        if self.reasoning_effort:
+            kwargs.setdefault("reasoning_effort", self.reasoning_effort)
             allowed = kwargs.setdefault("allowed_openai_params", [])
             if "reasoning_effort" not in allowed:
                 allowed.append("reasoning_effort")
@@ -506,8 +516,6 @@ class Agent:
             "requested JSON value inside one ```json fence, with no prose and "
             "no tool calls."
         ),
-        *,
-        model: Optional[str] = None,
     ) -> Optional[Any]:
         """Return the JSON value of the latest assistant reply in `messages`
         once `validate` accepts it, or None after AGENT_JSON_RETRIES retries.
@@ -519,7 +527,6 @@ class Agent:
         for attempt in range(AGENT_JSON_RETRIES + 1):
             if messages[-1].get("role") != "assistant":
                 response = self.completion_with_retry(
-                    model=model or Agent.model,
                     messages=messages,
                     stream=False,
                     max_tokens=AGENT_MAX_OUTPUT_TOKENS,

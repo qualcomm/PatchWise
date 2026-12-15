@@ -19,7 +19,7 @@ objects and persists edits immediately via
 import copy
 import re
 import textwrap
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import blessed
 
@@ -34,12 +34,24 @@ from patchwise.utils.config import (
 
 KeyPath = Tuple[str, ...]
 
-# Config dicts that default to {} and hold plain scalar values, so an
-# "Add new item..." control can safely prompt for a single key + value string.
-# Not a general rule for every empty-default dict: mail.deprecated_lists also
-# defaults to {} but its entries are nested DeprecatedList objects
-# (mail_handler/config.py), which a single-string prompt would corrupt.
-FLAT_STRING_MAP_PATHS: FrozenSet[KeyPath] = frozenset({("ai", "models")})
+# Each map's "Add new item..." control prompts for a name and these fields.
+MAP_ENTRY_FIELDS: Dict[KeyPath, Tuple[str, ...]] = {
+    ("ai", "providers"): ("url", "api_key"),
+    ("ai", "models"): ("model", "provider", "reasoning_effort"),
+    ("mail", "deprecated_lists"): ("replacement", "message"),
+}
+
+# String options that name an entry of another config dict, mapped to that dict
+# and to what an empty value uses. Enter picks a name from a list rather than
+# prompting for text. "*" matches any key.
+NAME_CHOICES: Dict[KeyPath, Tuple[KeyPath, str]] = {
+    ("ai", "code_review", "*"): (("ai", "models"), "ai.model"),
+    ("ai", "models", "*", "provider"): (("ai", "providers"), "ai.provider"),
+    ("static_analysis", "Checkpatch", "ai_filter", "model"): (
+        ("ai", "models"),
+        "ai.model",
+    ),
+}
 
 # A label longer than the terminal width would wrap onto the next terminal row and
 # shift every row drawn below it, since a frame is plain lines with no per-row
@@ -304,6 +316,31 @@ def _prompt_text(prompt: str, initial: str) -> Optional[str]:
     return "".join(buf).strip()
 
 
+def _prompt_choice(
+    prompt: str, choices: List[Tuple[str, str]], current: str
+) -> Optional[str]:
+    """The value of the (value, label) choice the user picks, or None on Esc."""
+    term = _ACTIVE_TERM
+    assert term is not None
+    values = [value for value, _ in choices]
+    menu = Menu(prompt, "Enter to choose, Esc to cancel.")
+    menu.items = [Item(label) for _, label in choices]
+    menu.current_option = values.index(current) if current in values else 0
+    while True:
+        _draw(term, menu)
+        key = term.inkey(timeout=0.3)
+        if not key:
+            continue
+        if key.code in (term.KEY_LEFT, term.KEY_ESCAPE):
+            return None
+        if key.code in (term.KEY_ENTER, term.KEY_RIGHT) or key in ("\n", "\r"):
+            return values[menu.current_option]
+        if key.code == term.KEY_UP:
+            menu.current_option = (menu.current_option - 1) % len(values)
+        elif key.code == term.KEY_DOWN:
+            menu.current_option = (menu.current_option + 1) % len(values)
+
+
 def _confirm_restore(label: str) -> bool:
     """Ask the user to type "yes" before restoring defaults for ``label``.
 
@@ -382,6 +419,42 @@ def _scalar_edit_action_fn(
     return _edit
 
 
+def _name_choice(key_path: KeyPath) -> Optional[Tuple[KeyPath, str]]:
+    """The NAME_CHOICES entry for the option at ``key_path``, if any."""
+    for pattern, choice in NAME_CHOICES.items():
+        if len(pattern) == len(key_path) and all(
+            part in ("*", key) for part, key in zip(pattern, key_path)
+        ):
+            return choice
+    return None
+
+
+def _choose_name(key_path: KeyPath, current: str) -> Optional[str]:
+    """The name the user picks for ``key_path`` ("" for none), or None on Esc."""
+    choice = _name_choice(key_path)
+    assert choice is not None
+    names_path, empty_uses = choice
+    # Every edit is saved at once, so the saved config also lists the names
+    # added earlier in this session.
+    _, names = _get_at_path(parse_config(), names_path)
+    choices = [("", f"(empty: use {empty_uses})")]
+    choices += [(name, name) for name in names or {}]
+    return _prompt_choice(f"{'.'.join(key_path)}:", choices, current)
+
+
+def _name_choice_action_fn(
+    node: Dict[str, Any], key: str, key_path: KeyPath
+) -> Callable[[], None]:
+    def _choose() -> None:
+        name = _choose_name(key_path, node[key])
+        if name is None:
+            return
+        node[key] = name
+        update_user_config(key_path, name)
+
+    return _choose
+
+
 def _build_leaf_item(
     node: Dict[str, Any],
     key: str,
@@ -392,6 +465,8 @@ def _build_leaf_item(
     value = node[key]
     if isinstance(value, bool):
         action = _toggle_action_fn(node, key, key_path)
+    elif isinstance(value, str) and _name_choice(key_path):
+        action = _name_choice_action_fn(node, key, key_path)
     else:
         action = _scalar_edit_action_fn(node, key, key_path)
     return Item(label_fn, action=action, key_path=key_path)
@@ -504,11 +579,18 @@ def _add_map_item_action_fn(
         new_key = _prompt_text(f"New key for {key}:", "")
         if not new_key:
             return
-        new_value = _prompt_text(f"Value for {new_key}:", "")
-        if new_value is None:
-            return
-        node[key][new_key] = new_value
-        update_user_config(key_path + (new_key,), new_value)
+        entry: Dict[str, str] = {}
+        for field in MAP_ENTRY_FIELDS[key_path]:
+            field_path = key_path + (new_key, field)
+            if _name_choice(field_path):
+                value = _choose_name(field_path, "")
+            else:
+                value = _prompt_text(f"{field} for {new_key}:", "")
+            if value is None:
+                return
+            entry[field] = value
+        node[key][new_key] = entry
+        update_user_config(key_path + (new_key,), entry)
         _populate_map_submenu(submenu, node, key, key_path, defaults_root, descriptions)
 
     return _add
@@ -542,11 +624,19 @@ def _populate_map_submenu(
     descriptions: Dict[KeyPath, str],
 ) -> None:
     submenu.items = []
-    for child_key in node[key]:
+    for child_key, child_value in node[key].items():
         child_path = key_path + (child_key,)
-        submenu.items.append(
-            _build_leaf_item(node[key], child_key, child_path, defaults_root)
-        )
+        if isinstance(child_value, dict):
+            label_fn = _leaf_label_fn(node[key], child_key, child_path, defaults_root)
+            entry_menu = _build_menu(
+                child_value, defaults_root, child_path, child_key, descriptions
+            )
+            item = Item(label_fn, submenu=entry_menu, key_path=child_path)
+        else:
+            # An old-style "model: display name" entry, which has no submenu to
+            # build; Restore Defaults clears it.
+            item = _build_leaf_item(node[key], child_key, child_path, defaults_root)
+        submenu.items.append(item)
     add_action = _add_map_item_action_fn(
         submenu, node, key, key_path, defaults_root, descriptions
     )
@@ -606,7 +696,7 @@ def _populate_section_menu(
     menu.items = []
     for key, value in node.items():
         child_path = key_path + (key,)
-        if isinstance(value, dict) and child_path in FLAT_STRING_MAP_PATHS:
+        if isinstance(value, dict) and child_path in MAP_ENTRY_FIELDS:
             menu.items.append(
                 _build_map_item(node, key, child_path, defaults_root, descriptions)
             )

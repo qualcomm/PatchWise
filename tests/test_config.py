@@ -46,6 +46,12 @@ def invalid_options():
     return []
 
 
+def nested(path, value):
+    for key in reversed(path):
+        value = {key: value}
+    return value
+
+
 def test_shipped_defaults_are_valid(user_config):
     assert invalid_options() == []
 
@@ -94,4 +100,23 @@ def test_an_option_must_be_one_of_its_choices(defaults, user_config, monkeypatch
     write(user_config, {"name": "c"})
     assert invalid_options() == ["name"]
     write(user_config, {"name": "b"})
+    assert invalid_options() == []
+
+
+@pytest.mark.parametrize("option", config.MODEL_OPTIONS, ids=".".join)
+def test_a_model_option_must_name_an_ai_models_entry(user_config, option):
+    models = {"ai": {"models": {"m": {"model": "a/b"}}}}
+    write(user_config, config._merge_overrides(models, nested(option, "missing")))
+    assert invalid_options() == [".".join(option)]
+    write(user_config, config._merge_overrides(models, nested(option, "m")))
+    assert invalid_options() == []
+
+
+def test_a_models_provider_must_name_an_ai_providers_entry(user_config):
+    model = {"model": "a/b", "provider": "p"}
+    write(user_config, {"ai": {"models": {"m": model}}})
+    assert invalid_options() == ["ai.models.m.provider"]
+    write(
+        user_config, {"ai": {"models": {"m": model}, "providers": {"p": {"url": "u"}}}}
+    )
     assert invalid_options() == []
