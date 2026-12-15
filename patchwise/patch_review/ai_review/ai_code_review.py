@@ -734,6 +734,7 @@ reviewed everything the patch affects.
             label=f"exec:{tid}",
         )
         result = (result or "").strip()
+        events.emit(events.REVIEWER_ANSWER, label=f"exec:{tid}", text=result)
         # TODO: Give a final chance to record findings after budget expires
         recorded = findings_path.read_text().strip() if findings_path.exists() else ""
         self.logger.info(

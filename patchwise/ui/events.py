@@ -34,6 +34,7 @@ FINDING = "finding"              # label, dimension, location, text
 VERDICT = "verdict"              # label, finding, impact, verdict, reason
 TASK = "task"                    # label, action (add|complete|resume), id, description|result, note, round, cap, open_ids
 ENGINEER_ANSWER = "engineer_answer"  # label, text
+REVIEWER_ANSWER = "reviewer_answer"  # label, text
 MAINTAINER = "maintainer"        # round, refuted, questions: [str], reason
 RUN_DONE = "run_done"            # summary: {...}
 REPORT_SAVED = "report_saved"    # path

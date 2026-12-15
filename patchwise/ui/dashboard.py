@@ -556,6 +556,15 @@ class Dashboard:
                 self._section("RCA · engineer")
                 self._emit(Markdown(text))
 
+        elif kind == events.REVIEWER_ANSWER:
+            text = (f.get("text", "") or "").strip()
+            if text:
+                self._section("EXECUTE")
+                self._print()
+                unit = (f.get("label", "") or "").removeprefix("exec:")
+                self._emit(Text(f"reviewer · {unit}", style="bold dim"))
+                self._emit(Markdown(text), indent=6)
+
         elif kind == events.MAINTAINER:
             with self._lock:
                 self.maintainer_rounds += 1
