@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
 import docker
+import requests
 from docker.errors import DockerException, NotFound
 from docker.models.containers import Container
 from docker.utils.socket import STDERR, STDOUT, frames_iter
@@ -29,9 +30,18 @@ from patchwise.utils.repo_workspace import is_repo_managed, require_workspace_ro
 
 _GIT_COMMITTER = parse_config()["git_committer"]
 
+# A review cannot go on without the daemon's answer, so give a busy daemon
+# time. The SDK's 60s default gave up on requests that dockerd still carried
+# out, such as creating a container that then leaked holding its volumes.
+_DOCKER_TIMEOUT = 600
+# The SDK lets a request timeout through as is, not as a DockerException.
+_DOCKER_ERRORS = (DockerException, requests.exceptions.Timeout)
+
 
 def _error_text(error: BaseException) -> str:
     """Return the useful daemon error text from an SDK exception."""
+    if isinstance(error, requests.exceptions.Timeout):
+        return f"the Docker daemon did not answer within {_DOCKER_TIMEOUT}s"
     return str(getattr(error, "explanation", None) or error).strip()
 
 
@@ -46,9 +56,13 @@ def _has_cause(error: BaseException, exception_type: type[BaseException]) -> boo
     return False
 
 
-def _docker_error(action: str, error: DockerException) -> RuntimeError:
+class DockerError(RuntimeError):
+    """A Docker operation failed, so patchwise cannot go on."""
+
+
+def _docker_error(action: str, error: Exception) -> DockerError:
     """Add operation context while preserving the Docker daemon's detail."""
-    return RuntimeError(f"Failed to {action}: {_error_text(error)}")
+    return DockerError(f"Failed to {action}: {_error_text(error)}")
 
 
 def check_docker_available() -> None:
@@ -74,6 +88,10 @@ def check_docker_available() -> None:
             "Unable to reach the Docker daemon. Ensure Docker is installed and "
             f"running:\n{detail}"
         )
+
+
+def _docker_client() -> docker.DockerClient:
+    return docker.from_env(timeout=_DOCKER_TIMEOUT)
 
 
 @dataclass(frozen=True)
@@ -124,7 +142,7 @@ class DockerManager:
         self.commit_sha = commit_sha
         self.git_subdir = (git_subdir or "").strip("/")
         self._container_object: Optional[Container] = None
-        self.client = docker.from_env()
+        self.client = _docker_client()
         require_workspace_root(str(self.repo_path))
         self._repo_managed = is_repo_managed(str(self.repo_path))
         self._external_git_dir = self._find_external_git_dir()
@@ -261,7 +279,7 @@ class DockerManager:
                         + "".join(output).strip()
                     )
             self.client.images.get(tag)
-        except DockerException as error:
+        except _DOCKER_ERRORS as error:
             raise _docker_error(f"build image {tag}", error) from error
         except FileNotFoundError as error:
             raise RuntimeError(
@@ -331,7 +349,7 @@ class DockerManager:
             # volumes in use and teardown leaks both resources.
             self._cleanup_container()
             self._cleanup_overlays()
-            if isinstance(error, DockerException):
+            if isinstance(error, _DOCKER_ERRORS):
                 raise _docker_error(
                     f"start container {self.container_name}", error
                 ) from error
@@ -578,7 +596,7 @@ class DockerManager:
             self.logger.debug("Container %s stopped and removed.", self.container_name)
         except NotFound:
             self.logger.debug("Container %s was already removed.", self.container_name)
-        except DockerException as error:
+        except _DOCKER_ERRORS as error:
             raise _docker_error(
                 f"stop container {self.container_name}", error
             ) from error
@@ -588,7 +606,7 @@ class DockerManager:
 
     @classmethod
     def create_shared_build_volume(cls) -> None:
-        client = docker.from_env()
+        client = _docker_client()
         logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
         try:
             client.volumes.get(cls._build_volume_name)
@@ -605,7 +623,7 @@ class DockerManager:
         if cls.build_volume_initialized:
             return
         cls.create_shared_build_volume()
-        client = docker.from_env()
+        client = _docker_client()
         logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
         name = f"patchwise-init-{current_commit_sha[:8]}-{os.getpid()}"
         ccache_dir = cls.build_dir / ".ccache"
@@ -638,7 +656,7 @@ class DockerManager:
                 client.containers.get(name).remove(force=True)
             except NotFound:
                 pass
-            except DockerException as error:
+            except _DOCKER_ERRORS as error:
                 # Preserve an initialization failure; a best-effort cleanup
                 # failure should not obscure the operation that caused it.
                 logger.warning(
@@ -651,7 +669,7 @@ class DockerManager:
     def ensure_ts_cache_service(cls) -> None:
         if cls.ts_cache_initialized:
             return
-        client = docker.from_env()
+        client = _docker_client()
         logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
         try:
             container = client.containers.get(cls._ts_cache_container)

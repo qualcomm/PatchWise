@@ -14,7 +14,7 @@ from rich_argparse import RichHelpFormatter
 
 from patchwise import OUTPUT_PATH, __version__
 from .stats.dashboard import add_dashboard_arguments, run_dashboard_mode
-from .docker import check_docker_available
+from .docker import DockerError, check_docker_available
 from .logger_setup import add_logging_arguments, setup_logger
 from .mail_handler.cli import add_mail_arguments, run_mail_mode
 from .patch_review.ai_review.root_cause_analysis import add_rca_arguments, run_rca_mode
@@ -371,6 +371,10 @@ def main():
                 run_mail_mode(args)
             else:
                 run_local_mode(args)
+        except DockerError as error:
+            # The host's Docker failed, not patchwise, so a traceback adds
+            # nothing to the message. Container cleanup still runs at exit.
+            raise SystemExit(str(error)) from error
         except (KeyboardInterrupt, SystemExit):
             # First Ctrl-C lands here (the signal handler raises SystemExit).
             # begin_cleanup stops the live's refresh thread (so the static box
