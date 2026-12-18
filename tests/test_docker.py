@@ -17,6 +17,7 @@ from patchwise import PACKAGE_PATH
 from patchwise.docker import (
     DockerExecResult,
     DockerManager,
+    _docker_client,
     check_docker_available,
 )
 
@@ -98,7 +99,7 @@ def test_shared_build_initialization_mount_is_writable_and_name_includes_pid(
 ):
     client = Mock()
     client.containers.run.return_value.exec_run.return_value.exit_code = 0
-    monkeypatch.setattr("patchwise.docker.docker.from_env", lambda: client)
+    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
     monkeypatch.setattr("patchwise.docker.os.getpid", lambda: 123)
     monkeypatch.setattr(DockerManager, "build_volume_initialized", False)
     monkeypatch.setattr(DockerManager, "create_shared_build_volume", Mock())
@@ -311,7 +312,7 @@ def test_ts_cache_restarts_existing_stopped_container(monkeypatch):
     client = Mock()
     container = Mock(status="exited")
     client.containers.get.return_value = container
-    monkeypatch.setattr("patchwise.docker.docker.from_env", lambda: client)
+    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
     monkeypatch.setattr(DockerManager, "_wait_ts_cache_ready", Mock())
     monkeypatch.setattr(DockerManager, "ts_cache_initialized", False)
 
@@ -327,7 +328,7 @@ def test_ts_cache_creates_container_when_absent(monkeypatch):
     client.containers.get.side_effect = NotFound("missing")
     container = Mock()
     client.containers.run.return_value = container
-    monkeypatch.setattr("patchwise.docker.docker.from_env", lambda: client)
+    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
     monkeypatch.setattr("patchwise.docker.redis_address", lambda: ("127.0.0.1", 6380))
     monkeypatch.setattr(DockerManager, "_wait_ts_cache_ready", Mock())
     monkeypatch.setattr(DockerManager, "ts_cache_initialized", False)
@@ -419,6 +420,15 @@ def test_check_docker_available_reports_permission_error(monkeypatch):
 
     with pytest.raises(SystemExit, match="Add your user to the 'docker' group"):
         check_docker_available()
+
+
+def test_docker_client_gives_a_busy_daemon_ten_minutes(monkeypatch):
+    from_env = Mock()
+    monkeypatch.setattr("patchwise.docker.docker.from_env", from_env)
+
+    assert _docker_client() is from_env.return_value
+
+    from_env.assert_called_once_with(timeout=600)
 
 
 def test_container_lookup_is_cached():
