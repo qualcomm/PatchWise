@@ -128,6 +128,14 @@ def test_an_option_must_be_one_of_its_choices(defaults, user_config, monkeypatch
     assert invalid_options() == []
 
 
+def test_an_option_must_meet_its_minimum(defaults, user_config, monkeypatch):
+    monkeypatch.setitem(config.MIN_VALUES, ("count",), 0)
+    write(user_config, {"count": -1})
+    assert invalid_options() == ["count"]
+    write(user_config, {"count": 0})
+    assert invalid_options() == []
+
+
 @pytest.mark.parametrize("option", config.MODEL_OPTIONS, ids=".".join)
 def test_a_model_option_must_name_an_ai_models_entry(user_config, option):
     models = {"ai": {"models": {"m": {"model": "a/b"}}}}
