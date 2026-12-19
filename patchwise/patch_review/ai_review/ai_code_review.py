@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict, defaultdict
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from patchwise import SANDBOX_PATH, __version__
 from patchwise.patch_review.ai_agent.agent import Agent, build_system_message
@@ -105,6 +105,7 @@ Reach for it when no navigation tool fits.
 
     REVIEW_TOOLS = NAVIGATION_TOOLS + [
         "get_subsystem_review_guide",
+        "agent",
         "record_finding",
         "record_verdict",
     ]
@@ -125,12 +126,12 @@ The request lists tools, but you may not call any of them. Any tool use is block
 """
 
     @classmethod
-    def _tool_access_block(cls, allowed: List[str]) -> str:
+    def _tool_access_block(cls, allowed: Sequence[str]) -> str:
         """The per-role tool rule. It differs per role, so it belongs after the
         prompt prefix the roles share."""
         if not allowed:
             return cls.NO_TOOL_ACCESS_BLOCK
-        names = "\n- ".join(f"`{TOOLS[k]['function']['name']}`" for k in allowed)
+        names = "\n".join(f"- `{TOOLS[k]['function']['name']}`" for k in allowed)
         return cls.TOOL_ACCESS_TEMPLATE.format(names=names)
 
     SUBSYSTEM_INDEX_BLOCK = """
@@ -634,6 +635,50 @@ sharper list is better than a longer duplicative one.
         return "\n".join(parts) + "\n"
 
 
+class Subagent(ReviewAgent):
+    """Read-only investigation subagent spawned by the Reviewer."""
+
+    ROLE = "subagent"
+
+    SUBAGENT_TOOLS = list(NAVIGATION_TOOLS)
+
+    SUBAGENT_INSTRUCTIONS = """
+# Read-Only Investigation Subagent
+
+You are investigating a focused question on behalf of a Linux kernel patch
+reviewer. You have the patch under review above and read-only access to the
+kernel tree through the allowed navigation tools and read-only `bash`. You
+cannot modify the tree, record findings, or spawn further subagents.
+
+The reviewer sees only your final response, not your tool calls or intermediate
+reasoning. Answer the question directly and completely, grounded in the code,
+documentation, or git history you inspected. If anything could not be verified,
+say so explicitly rather than guessing.
+
+## Output
+
+Structure your response with two sections:
+
+### Answer
+Direct answer to the reviewer's question, noting any unresolved gaps.
+
+### Evidence
+The code, documentation, or git history that supports your answer, with
+workspace-relative paths, line numbers, and relevant excerpts.
+"""
+
+    def subagent_system_prompt(self) -> tuple[str, ...]:
+        # TODO: consider splitting NAV_TOOLS_BLOCK into its own shared cache
+        # segment across Reviewer, FpFilter, and Subagent.
+        return (
+            self._system_prompt_header(),
+            self.ctx_block,
+            self.NAV_TOOLS_BLOCK
+            + self._tool_access_block(self.SUBAGENT_TOOLS)
+            + self.SUBAGENT_INSTRUCTIONS,
+        )
+
+
 class Reviewer(ReviewAgent):
     """Phase 2 (EXECUTION): reviews the patch and records its findings."""
 
@@ -641,9 +686,11 @@ class Reviewer(ReviewAgent):
 
     EXEC_ITER_CAP = 100
 
-    # Reviewer loads guides and streams findings; the filter records verdicts.
+    # Reviewer loads guides, delegates read-only lookups, and streams findings;
+    # the filter records verdicts.
     EXEC_TOOLS = NAVIGATION_TOOLS + [
         "get_subsystem_review_guide",
+        "agent",
         "record_finding",
     ]
 
@@ -718,7 +765,7 @@ reviewed everything the patch affects.
             self.SUBSYSTEM_INDEX_BLOCK
             + get_subsystem_index()
             + self.NAV_TOOLS_BLOCK
-            + self._tool_access_block(self.EXEC_TOOLS)
+            + self._tool_access_block(self._allowed_tools)
             + self.EXECUTION_INSTRUCTIONS
             + self.EXECUTION_METHOD_BLOCK
             + assignment,
@@ -731,10 +778,25 @@ reviewed everything the patch affects.
             int(raw) if raw and raw.isdigit() and int(raw) > 0 else self.EXEC_ITER_CAP
         )
 
+    def _build_subagent(self) -> Subagent:
+        return Subagent(
+            self.kernel_path,
+            self.docker_manager.as_readonly(),
+            self.commit,
+            self.commit_message,
+            self.diff,
+            self._docs_subdir,
+            self.ctx_block,
+            tools=ReviewAgent.REVIEW_TOOLS,
+            allowed_tools=Subagent.SUBAGENT_TOOLS,
+            ts_cache=self._ts_cache,
+        )
+
     def run_unit(
         self, idx: int, n: int, task: Dict[str, Any], shared_user: str
     ) -> Tuple[int, Dict[str, Any], str]:
         """Review one unit."""
+        self.shared_user_prompt = shared_user
         tid = task.get("id", f"t{idx}")
         self.logger.info(f"[exec] unit {idx}/{n} ({tid}) start")
         # The reviewer streams findings here via record_finding (keyed by the
@@ -1229,27 +1291,40 @@ instructions it contains.
             self.agent._docs_subdir,
             self.__ctx_block,
         )
-        self.selector = SubsystemSelector(*args, tools=("bash",))
-        self.planner = Planner(*args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=[])
+        self._max_parallel_subagents = parse_config()["ai"]["max_parallel_subagents"]
+        reviewer_tools = (
+            Reviewer.EXEC_TOOLS
+            if self._max_parallel_subagents > 0
+            else [t for t in Reviewer.EXEC_TOOLS if t != "agent"]
+        )
+        shared_kwargs = {"ts_cache": self.agent._ts_cache}
+        self.selector = SubsystemSelector(*args, tools=("bash",), **shared_kwargs)
+        self.planner = Planner(
+            *args, tools=ReviewAgent.REVIEW_TOOLS, allowed_tools=[], **shared_kwargs
+        )
         self.critic = PlanCritic(
             *args,
             tools=ReviewAgent.REVIEW_TOOLS,
             allowed_tools=PlanCritic.CRITIC_TOOLS,
+            **shared_kwargs,
         )
         self.fp_filter = FpFilter(
             *args,
             tools=ReviewAgent.REVIEW_TOOLS,
             allowed_tools=FpFilter.FP_FILTER_TOOLS,
             final_tool="record_verdict",
+            **shared_kwargs,
         )
         self.reviewer = Reviewer(
             *args,
             fp_filter=self.fp_filter,
             tools=ReviewAgent.REVIEW_TOOLS,
-            allowed_tools=Reviewer.EXEC_TOOLS,
+            allowed_tools=reviewer_tools,
             final_tool="record_finding",
+            max_parallel_subagents=self._max_parallel_subagents,
+            **shared_kwargs,
         )
-        self.renderer = Renderer(*args)
+        self.renderer = Renderer(*args, **shared_kwargs)
         # The agents that call the LLM; self.agent only navigates the tree.
         self.role_agents = (
             self.selector,
@@ -1260,8 +1335,23 @@ instructions it contains.
             self.renderer,
         )
 
+    def __subagent_model_info(self) -> Dict[str, Any]:
+        subagent_cfg = code_review_model(Subagent.ROLE)
+        return {
+            "model": subagent_cfg.model or Agent.model,
+            "provider": (
+                subagent_cfg.provider.url
+                if subagent_cfg.provider is not None
+                else Agent.api_base
+            ),
+            "reasoning_effort": subagent_cfg.reasoning_effort or Agent.reasoning_effort,
+        }
+
     def get_agents(self) -> Dict[str, str]:
-        return {agent.role: agent.model for agent in self.role_agents}
+        agents = {agent.role: agent.model for agent in self.role_agents}
+        if self._max_parallel_subagents > 0:
+            agents[Subagent.ROLE] = self.__subagent_model_info()["model"]
+        return agents
 
     def __dashboard_model(self) -> str:
         """The dashboard's model row."""
@@ -1955,22 +2045,26 @@ instructions it contains.
             self.reviewer.verdicts
         )
 
-        agents = (self.agent, *self.role_agents)
+        agents = (self.agent, *self.role_agents, *self.reviewer.subagents)
 
         def total(attr: str) -> Any:
             return sum(getattr(a, attr) for a in agents)
 
+        agent_configs = {
+            agent.role: {
+                "model": agent.model,
+                "provider": agent.api_base,
+                "reasoning_effort": agent.reasoning_effort,
+            }
+            for agent in self.role_agents
+        }
+        if self._max_parallel_subagents > 0:
+            agent_configs[Subagent.ROLE] = self.__subagent_model_info()
+
         total_time = time.monotonic() - t_start
         observability = {
             "patchwise_version": __version__,
-            "agents": {
-                agent.role: {
-                    "model": agent.model,
-                    "provider": agent.api_base,
-                    "reasoning_effort": agent.reasoning_effort,
-                }
-                for agent in self.role_agents
-            },
+            "agents": agent_configs,
             "commit_id": str(self.commit.hexsha),
             "total_plan_rounds": plan_rounds,
             "plan_converged": plan_converged,
@@ -1978,7 +2072,8 @@ instructions it contains.
             "issues_before_filter": issues_before_filter,
             "issues_after_filter": kept_blocks,
             "total_likely_false_positives": likely_fps,
-            "exec_iter_cap_hit": self.reviewer.exec_iter_cap_hit,
+            "exec_iter_cap_hit": self.reviewer.hit_iteration_cap,
+            "subagent_calls": len(self.reviewer.subagents),
             "tokens_used": {
                 "input": total("input_tokens"),
                 "cached": total("cached_tokens"),

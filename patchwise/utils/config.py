@@ -27,12 +27,17 @@ CHOICES: Dict[Tuple[str, ...], Tuple[Any, ...]] = {
     ("mail", "send_mode"): (0, 1, 2),
 }
 
+MIN_VALUES: Dict[Tuple[str, ...], int] = {
+    ("ai", "max_parallel_subagents"): 0,
+}
+
 # Each ReviewAgent's ROLE.
 CODE_REVIEW_ROLES = (
     "subsystem_selector",
     "planner",
     "critic",
     "reviewer",
+    "subagent",
     "fp_filter",
     "renderer",
 )
@@ -184,6 +189,8 @@ def _option_errors(path: Tuple[str, ...], value: Any, default: Any) -> Iterator[
         yield f"{name} must be {_TYPE_NAMES[type(default)]}, not {_type_name(value)}"
     elif path in CHOICES and value not in CHOICES[path]:
         yield f"{name} must be one of {list(CHOICES[path])}, not {value!r}"
+    elif path in MIN_VALUES and value < MIN_VALUES[path]:
+        yield f"{name} must be at least {MIN_VALUES[path]}, not {value!r}"
 
 
 def _string_errors(path: str, value: Any, required: bool = False) -> Iterator[str]:

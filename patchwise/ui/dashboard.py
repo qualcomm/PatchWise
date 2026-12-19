@@ -88,7 +88,7 @@ def _phase_key(label: str) -> str:
         return "plan"
     if lbl.startswith("critic"):
         return "critique"
-    if lbl.startswith("exec"):
+    if lbl.startswith(("exec", "subagent")):
         return "execute"
     if lbl.startswith(("fp-filter", "filter", "cleanup")):
         return "filter"
@@ -117,7 +117,18 @@ def _short_args(name: str, args: Dict[str, Any]) -> str:
     returned in full — the footer row crops it to the screen width."""
     if not isinstance(args, dict) or not args:
         return ""
-    for key in ("pattern", "path", "name", "symbol", "subsystem_file", "url", "query"):
+    # TODO: include "command" so bash and bash_timeout show their command
+    # instead of falling back to "timeout" or "cwd".
+    for key in (
+        "description",
+        "pattern",
+        "path",
+        "name",
+        "symbol",
+        "subsystem_file",
+        "url",
+        "query",
+    ):
         if args.get(key):
             return _oneline(str(args[key]))
     first = next(iter(args.values()))
@@ -324,9 +335,11 @@ class Dashboard:
         header = Rule(Text(" activity ", style="dim"), align="left",
                       characters="─", style="grey37")
         with self._lock:
+            activity = self._activity_grid()
             tasks = self._tasks_pane()
-        group = Group(header, self._activity_grid(), *tasks,
-                      Rule(style="grey37"), self._status_grid())
+            status = self._status_grid()
+        group = Group(header, activity, *tasks,
+                      Rule(style="grey37"), status)
         lines = self._render(group, width=width)
         # Drop the render's trailing blank rows, then pad to a floor so the footer
         # can never collapse below its fixed part (activity + divider + status).
@@ -475,16 +488,21 @@ class Dashboard:
                 self.phase = f.get("name", "") or self.phase
 
         elif kind == events.ITERATION:
+            label = f.get("label", "") or ""
+            if label.startswith("subagent:"):
+                return
             with self._lock:
-                self.label = f.get("label", "") or self.label
+                self.label = label or self.label
                 self.iter_n = f.get("n", 0)
                 self.iter_cap = f.get("cap", 0)
                 self.tokens = f.get("tokens", self.tokens) or self.tokens
                 self.budget = f.get("budget", self.budget) or self.budget
 
         elif kind == events.TOOL_CALL:
+            label = f.get("label", "") or ""
             with self._lock:
-                self.label = f.get("label", "") or self.label
+                if label and not label.startswith("subagent:"):
+                    self.label = label
                 self.tool_calls.append(f)
 
         elif kind == events.PLAN:

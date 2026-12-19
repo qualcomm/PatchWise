@@ -26,6 +26,7 @@ import blessed
 from patchwise.utils.config import (
     CHOICES,
     DEFAULT_CONFIG_PATH,
+    MIN_VALUES,
     parse_config,
     read_from_config,
     reset_user_config,
@@ -376,6 +377,9 @@ def _validate_scalar(
         if match is None:
             return None, f"must be one of: {', '.join(map(str, choices))}"
         value = match
+    min_value = MIN_VALUES.get(key_path)
+    if min_value is not None and value < min_value:
+        return None, f"must be at least {min_value}"
     return value, None
 
 

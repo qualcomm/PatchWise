@@ -1,8 +1,13 @@
 # Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: BSD-3-Clause
 
-from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from concurrent.futures import (
+    Future,
+    ThreadPoolExecutor,
+    TimeoutError as FutureTimeoutError,
+)
 from dataclasses import FrozenInstanceError
+import queue
 import socket
 import threading
 from types import SimpleNamespace
@@ -52,6 +57,9 @@ def test_exec_result_empty_streams():
 def manager():
     manager = object.__new__(DockerManager)
     manager.logger = Mock()
+    manager._container_lock = threading.Lock()
+    manager._container_object = None
+    manager._exec_clients = queue.LifoQueue()
     return manager
 
 
@@ -59,31 +67,39 @@ def manager():
     "output", [(b"out\xff", None), (None, b"err\xff"), (None, None), None]
 )
 def test_exec_command_keeps_sdk_bytes_and_normalizes_empty_streams(manager, output):
-    container = Mock()
-    container.exec_run.return_value = SimpleNamespace(exit_code=9, output=output)
-    manager._container = Mock(return_value=container)
+    exec_client = Mock()
+    exec_client.api.exec_create.return_value = {"Id": "exec-id"}
+    exec_client.api.exec_start.return_value = output
+    exec_client.api.exec_inspect.return_value = {"ExitCode": 9}
+    manager._exec_clients.put(exec_client)
+    manager._container = Mock(return_value=Mock(id="container-id"))
 
     result = manager.exec_command(["test"], user="root", environment={"LANG": "C"})
 
     stdout, stderr = output or (None, None)
     assert result == DockerExecResult(9, stdout or b"", stderr or b"")
-    container.exec_run.assert_called_once_with(
+    exec_client.api.exec_create.assert_called_once_with(
+        "container-id",
         ["test"],
+        stdin=False,
+        stdout=True,
+        stderr=True,
         workdir=str(manager.sandbox_path),
         user="root",
         environment={"LANG": "C"},
-        demux=True,
     )
+    exec_client.api.exec_start.assert_called_once_with("exec-id", demux=True)
 
 
 @pytest.mark.parametrize("input", ["中文", b"\x00\xff", "", b""])
 def test_exec_command_supplies_buffered_input_and_keeps_binary_output(manager, input):
-    manager.client = Mock()
+    exec_client = Mock()
     manager._container = Mock(return_value=Mock(id="container-id"))
-    manager.client.api.exec_create.return_value = {"Id": "exec-id"}
-    manager.client.api.exec_inspect.return_value = {"ExitCode": 3}
+    exec_client.api.exec_create.return_value = {"Id": "exec-id"}
+    exec_client.api.exec_inspect.return_value = {"ExitCode": 3}
     client_socket, daemon_socket = socket.socketpair()
-    manager.client.api.exec_start.return_value = client_socket
+    exec_client.api.exec_start.return_value = client_socket
+    manager._exec_clients.put(exec_client)
     payload = input.encode("utf-8") if isinstance(input, str) else input
     raw = b"\x00\xff"
     daemon_socket.sendall(bytes([1, 0, 0, 0]) + len(raw).to_bytes(4, "big") + raw)
@@ -94,7 +110,7 @@ def test_exec_command_supplies_buffered_input_and_keeps_binary_output(manager, i
         assert daemon_socket.recv(1024) == payload
         assert daemon_socket.recv(1) == b""
         assert client_socket.fileno() == -1
-        manager.client.api.exec_create.assert_called_once_with(
+        exec_client.api.exec_create.assert_called_once_with(
             "container-id",
             ["cat"],
             stdin=True,
@@ -280,7 +296,81 @@ def test_file_helpers_use_execution_result(manager, exit_code):
         return_value=DockerExecResult(exit_code, b"content", b"error")
     )
     assert manager.read_file("/tmp/file") == ("content" if exit_code == 0 else False)
-    manager.exec_command.assert_called_once_with(["cat", "/tmp/file"])
+    manager.exec_command.assert_called_once_with(["cat", "/tmp/file"], user=None)
     manager.exec_command.reset_mock()
     assert manager.write_file("/tmp/file", "中文") is (exit_code == 0)
-    manager.exec_command.assert_called_once_with(["tee", "/tmp/file"], input="中文")
+    manager.exec_command.assert_called_once_with(
+        ["tee", "/tmp/file"], input="中文", user=None
+    )
+
+
+def test_parallel_execs_borrow_separate_pooled_clients(manager, monkeypatch):
+    barrier = threading.Barrier(2)
+    created_clients = []
+
+    def make_client():
+        client = Mock()
+        client.api.exec_create.return_value = {"Id": f"exec-{len(created_clients)}"}
+
+        def start(_exec_id, demux=True):
+            del demux
+            barrier.wait(timeout=2)
+            return b"ok", b""
+
+        client.api.exec_start.side_effect = start
+        client.api.exec_inspect.return_value = {"ExitCode": 0}
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr("patchwise.docker._docker_client", make_client)
+    manager._container = Mock(return_value=Mock(id="container-id"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(lambda i: manager.exec_command(["echo", str(i)]), [1, 2])
+        )
+
+    assert len(created_clients) == 2
+    assert all(r == DockerExecResult(0, b"ok", b"") for r in results)
+    assert manager._exec_clients.qsize() == 2
+
+
+def test_failed_exec_closes_client_instead_of_returning_it_to_pool(manager):
+    broken = Mock()
+    broken.api.exec_create.return_value = {"Id": "exec-id"}
+    broken.api.exec_start.side_effect = DockerException("broken")
+    manager._exec_clients.put(broken)
+    manager._container = Mock(return_value=Mock(id="container-id"))
+
+    with pytest.raises(DockerException, match="broken"):
+        manager.exec_command(["echo", "fail"])
+
+    broken.close.assert_called_once()
+    assert manager._exec_clients.empty()
+
+
+def test_readonly_view_forces_readonly_user_for_all_operations(manager):
+    manager.exec_command = Mock(return_value=DockerExecResult(0, b"content", b""))
+    readonly = manager.as_readonly()
+
+    readonly.exec_command(["git", "log"], cwd="/repo", user="root")
+    manager.exec_command.assert_called_once_with(
+        ["git", "log"],
+        cwd="/repo",
+        input=None,
+        user=DockerManager.READONLY_USER,
+        environment=None,
+        wait_timeout=None,
+    )
+    manager.exec_command.reset_mock()
+
+    assert readonly.read_file("/repo/a.c") == "content"
+    manager.exec_command.assert_called_once_with(
+        ["cat", "/repo/a.c"], user=DockerManager.READONLY_USER
+    )
+    manager.exec_command.reset_mock()
+
+    assert readonly.write_file("/repo/a.c", "x") is True
+    manager.exec_command.assert_called_once_with(
+        ["tee", "/repo/a.c"], input="x", user=DockerManager.READONLY_USER
+    )
