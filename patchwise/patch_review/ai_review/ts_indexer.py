@@ -13,6 +13,7 @@ through it; all git/rg/cache/parse logic stays here.
 import io
 import logging
 import tarfile
+import threading
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import tree_sitter_c
@@ -236,6 +237,7 @@ class TsIndex:
         self._kernel_dir = docker_manager.kernel_dir
         self.cached: int = 0
         self.parsed: int = 0
+        self._lock = threading.Lock()
         self._logger = logging.getLogger(f"{PACKAGE_NAME}.tsindex")
 
     # -- working-tree files --
@@ -282,7 +284,7 @@ class TsIndex:
         the misses' bytes and one `cache.mset` for their parses.
         """
         cached_map = self._cache.mget(list(dict.fromkeys(sha_by_rel.values())))
-        self.cached += sum(1 for v in cached_map.values() if v is not None)
+        cached_hits = sum(1 for v in cached_map.values() if v is not None)
 
         # One representative path per distinct missing SHA, so identical-content
         # files are read and parsed once.
@@ -294,7 +296,9 @@ class TsIndex:
             sha: parse_constructs(bytes_by_rel[rel]) for sha, rel in rel_by_miss.items()
         }
         self._cache.mset(parsed)
-        self.parsed += len(parsed)
+        with self._lock:
+            self.cached += cached_hits
+            self.parsed += len(parsed)
         cached_map.update(parsed)
 
         return {rel: cached_map.get(sha) or [] for rel, sha in sha_by_rel.items()}
