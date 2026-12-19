@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import io
+import queue
 import socket
 import subprocess
 import threading
@@ -32,6 +33,9 @@ def _overlay_manager(external_git_dir=None):
     manager.container_name = "review"
     manager.repo_path = Path("/repo")
     manager._external_git_dir = external_git_dir
+    manager._container_lock = threading.Lock()
+    manager._container_object = None
+    manager._exec_clients = queue.LifoQueue()
     return manager
 
 
@@ -52,10 +56,13 @@ def _mock_docker_client(*security_options):
 )
 def test_exec_decodes_empty_demuxed_streams(output, expected):
     """Docker's SDK represents an empty demuxed stream as None."""
-    manager = object.__new__(DockerManager)
-    container = Mock()
-    container.exec_run.return_value = SimpleNamespace(output=output, exit_code=0)
-    manager._container = Mock(return_value=container)
+    manager = _overlay_manager()
+    exec_client = Mock()
+    exec_client.api.exec_create.return_value = {"Id": "exec-id"}
+    exec_client.api.exec_start.return_value = output
+    exec_client.api.exec_inspect.return_value = {"ExitCode": 0}
+    manager._exec_clients.put(exec_client)
+    manager._container = Mock(return_value=Mock(id="container-id"))
 
     exit_code, streams = manager._exec(
         ["echo", "test"],
@@ -224,14 +231,15 @@ def test_init_resolves_adopted_owner_once(monkeypatch, tmp_path):
 
 
 def test_exec_demuxes_interleaved_socket_frames_and_writes_stdin():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
+    manager = _overlay_manager()
+    exec_client = Mock()
     container = Mock(id="container-id")
     manager._container = Mock(return_value=container)
-    manager.client.api.exec_create.return_value = {"Id": "exec-id"}
-    manager.client.api.exec_inspect.return_value = {"ExitCode": 0}
+    exec_client.api.exec_create.return_value = {"Id": "exec-id"}
+    exec_client.api.exec_inspect.return_value = {"ExitCode": 0}
     client_socket, daemon_socket = socket.socketpair()
-    manager.client.api.exec_start.return_value = client_socket
+    exec_client.api.exec_start.return_value = client_socket
+    manager._exec_clients.put(exec_client)
 
     def frame(stream, payload):
         return bytes([stream, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
@@ -538,10 +546,7 @@ def test_docker_client_gives_a_busy_daemon_ten_minutes(monkeypatch):
 
 
 def test_container_lookup_is_cached():
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.container_name = "review"
-    manager._container_object = None
+    manager = _overlay_manager()
 
     assert manager._container() is manager._container()
 
@@ -553,10 +558,7 @@ def test_container_lookup_is_cached():
     [None, NotFound("missing"), DockerException("busy"), OSError("disconnected")],
 )
 def test_container_cleanup_invalidates_cached_object(error):
-    manager = object.__new__(DockerManager)
-    manager.client = Mock()
-    manager.logger = Mock()
-    manager.container_name = "review"
+    manager = _overlay_manager()
     container = Mock()
     container.remove.side_effect = error
     manager._container_object = container

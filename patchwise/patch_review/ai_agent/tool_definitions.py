@@ -356,6 +356,51 @@ TOOLS = {
             },
         },
     },
+    "agent": {
+        "type": "function",
+        "function": {
+            "name": "agent",
+            "description": (
+                "Spawn a read-only subagent with a fresh context to investigate "
+                "a specific question and return a structured answer with code "
+                "citations. The subagent sees the common context header and has "
+                "the code-navigation tools and read-only bash, but sees none of "
+                "your conversation history, prior tool results, or findings. It "
+                "cannot spawn subagents or record findings, and runs with a "
+                "bounded iteration budget. Multiple `agent` calls in one turn "
+                "run in parallel and complete before your next turn.\n\n"
+                "Use `agent` for bounded, multi-step investigations whose "
+                "intermediate search and read output would clutter your context, "
+                "or when several independent questions can be investigated "
+                "concurrently. State the exact question and include every relevant "
+                "path, symbol, line, and constraint you already know so the "
+                "subagent does not rediscover your context.\n\n"
+                "Do not use `agent` for lookups you can answer in a few tool "
+                "calls yourself, for reading patched or nearby code you need "
+                "verbatim in your own context, for open-ended review delegation, "
+                "or for overlapping queries that duplicate work across subagents."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "description": {
+                        "type": "string",
+                        "description": "Short label (3-5 words) summarizing the task.",
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "Self-contained task prompt specifying the exact "
+                            "question to answer, all relevant paths, symbols, "
+                            "lines, and context from your review so far, and "
+                            "what evidence to verify."
+                        ),
+                    },
+                },
+                "required": ["description", "prompt"],
+            },
+        },
+    },
     "record_finding": {
         "type": "function",
         "function": {

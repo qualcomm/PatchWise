@@ -98,6 +98,14 @@ def test_scalar_edit_casts_back_to_int():
     mock_update.assert_called_once_with(key_path, 995)
 
 
+def test_validate_scalar_rejects_value_below_minimum(monkeypatch):
+    monkeypatch.setitem(config.MIN_VALUES, ("ai", "count"), 0)
+    value, error = config_tui._validate_scalar(("ai", "count"), 5, "-1")
+    assert value is None
+    assert "at least 0" in (error or "")
+    assert config_tui._validate_scalar(("ai", "count"), 5, "0") == (0, None)
+
+
 def test_scalar_edit_cancelled_leaves_value_untouched():
     node = {"server": "imap.example.com"}
     key_path = ("mail", "imap", "server")

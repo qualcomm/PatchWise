@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Set, Union
@@ -21,6 +23,7 @@ from patchwise import PACKAGE_NAME, SANDBOX_PATH
 from patchwise.docker import DockerManager
 from patchwise.patch_review.ai_agent.tool_definitions import (
     BASH_MAX_TIMEOUT,
+    NAVIGATION_TOOLS,
     TOOLS,
 )
 from patchwise.patch_review.ai_review.review_prompts import (
@@ -39,6 +42,8 @@ urllib3.disable_warnings()
 # banner (and the rest of its on-exception debug info) — it prints directly to
 # the console, repeatedly, and corrupts the live dashboard.
 litellm.suppress_debug_info = True
+os.environ["OTEL_SDK_DISABLED"] = "true"
+litellm.client_session = httpx.Client(verify=False)
 
 DEFAULT_MODEL = "openai/responses/Pro"
 DEFAULT_API_BASE = "https://api.openai.com/v1"
@@ -77,6 +82,9 @@ DEFAULT_MAX_API_RETRIES = _positive_int_env("PATCHWISE_MAX_API_RETRIES", 10)
 # Corrective re-prompts complete_until_json spends on validation errors
 AGENT_JSON_RETRIES = 5
 
+_TOOL_LOG_LOCK = threading.Lock()
+
+
 def uri_to_path(uri: str) -> str:
     """Convert a file:// URI to file path."""
     return unquote(urlparse(uri).path)
@@ -92,6 +100,38 @@ class Agent:
     _tools: tuple[str, ...] = ()
     _allowed_tools: tuple[str, ...] = ()
     _final_tool: Optional[str] = None
+    # State changes must finish before later calls read or change the same state.
+    _SERIAL_TOOLS: frozenset[str] = frozenset(
+        {"record_finding", "record_verdict", "write_file_str"}
+    )
+    SUBAGENT_ITER_CAP: int = 25
+    _READONLY_SUBAGENT_TOOLS: frozenset[str] = frozenset(NAVIGATION_TOOLS) | {
+        "bash_timeout"
+    }
+    SUBAGENT_INSTRUCTIONS = """
+# Read-Only Investigation Subagent
+
+You are investigating a focused question on behalf of another agent. You have
+read-only access to the workspace through the allowed navigation tools and
+read-only `bash`. You cannot modify files, record findings, or spawn further
+subagents.
+
+The caller sees only your final response, not your tool calls or intermediate
+reasoning. Answer the question directly and completely, grounded in the code,
+documentation, or git history you inspected. If anything could not be verified,
+say so explicitly rather than guessing.
+
+## Output
+
+Structure your response with two sections:
+
+### Answer
+Direct answer to the question, noting any unresolved gaps.
+
+### Evidence
+The code, documentation, or git history that supports your answer, with
+workspace-relative paths, line numbers, and relevant excerpts.
+"""
 
     @classmethod
     def get_logger(cls) -> logging.Logger:
@@ -110,12 +150,15 @@ class Agent:
         final_tool: Optional[str] = None,
         role: Optional[str] = None,
         model_config: ModelConfig = ModelConfig(),
+        max_parallel_subagents: Optional[int] = None,
+        ts_cache: Optional[TsCache] = None,
     ):
         self._tools = tuple(tools)
         self._allowed_tools = (
             tuple(allowed_tools) if allowed_tools is not None else self._tools
         )
         self._final_tool = final_tool
+        self._max_parallel_subagents = max_parallel_subagents
         self._validate_tools()
         self.role = role
         # Empty fields keep the class's model config.
@@ -126,17 +169,25 @@ class Agent:
             self.api_base = provider.url
             self.api_key = provider.api_key
             self.extra_headers = provider.extra_headers
-        os.environ["OTEL_SDK_DISABLED"] = "true"
-        litellm.client_session = httpx.Client(verify=False)
         self.logger = self.get_logger()
         self.docker_manager = docker_manager
         self.enable_edit_tools = enable_edit_tools
+        self._state_lock = threading.Lock()
+        self._subagent_semaphore = (
+            threading.Semaphore(max_parallel_subagents)
+            if max_parallel_subagents and max_parallel_subagents > 0
+            else None
+        )
+        self.subagents: List["Agent"] = []
+        self._subagent_counter: int = 0
+        self.shared_user_prompt: str = ""
         self.seen_files: Set[str] = set()
 
         # Connect to the Redis ts-cache and set up the host-side index
         blocklist = parse_config()["indexing"]["blocklist"]
+        self._ts_cache = ts_cache if ts_cache is not None else TsCache()
         self._ts_index = TsIndex(
-            docker_manager=docker_manager, cache=TsCache(), blocklist=blocklist
+            docker_manager=docker_manager, cache=self._ts_cache, blocklist=blocklist
         )
         # Summed for observability; there is no run-wide token cap.
         self.tokens_used: int = 0
@@ -145,7 +196,7 @@ class Agent:
         self.reasoning_tokens: int = 0
         self.output_tokens: int = 0
         self.api_retries: int = 0
-        self.exec_iter_cap_hit: bool = False
+        self.hit_iteration_cap: bool = False
         # True while the tool calls of a loop's forced last turn (after the
         # iteration cap or budget) run; no further turn follows them.
         self.final_turn: bool = False
@@ -196,6 +247,12 @@ class Agent:
             raise ValueError("Tool function names must be unique")
         if self._final_tool is not None and self._final_tool not in self._allowed_tools:
             raise ValueError("The final tool must be an executable tool")
+        if "agent" in self._allowed_tools and (
+            self._max_parallel_subagents is None or self._max_parallel_subagents <= 0
+        ):
+            raise ValueError(
+                "max_parallel_subagents must be positive when 'agent' is allowed"
+            )
 
     @retry(
         max_retries=DEFAULT_MAX_API_RETRIES,
@@ -381,6 +438,7 @@ class Agent:
         if label is not None:
             self.current_label = label
         self.current_iteration = 0
+        self.hit_iteration_cap = False
 
         active_tools = self._allowed_tools
         # Without a tool to call the first reply is final
@@ -452,8 +510,7 @@ class Agent:
             f"Agent reached max iterations ({max_iters}) or budget. Forcing final response."
         )
 
-        if self.current_label.startswith("exec:"):
-            self.exec_iter_cap_hit = True
+        self.hit_iteration_cap = True
         flush_tool = self._final_tool
         active_tools = (flush_tool,) if flush_tool else ()
         if flush_tool:
@@ -544,54 +601,98 @@ class Agent:
                 messages.append({"role": "user", "content": corrective})
         return None
 
+    def _run_parsed_tool_call(
+        self,
+        name: str,
+        tool_id: Optional[str],
+        args: Any,
+        allowed: Set[str],
+    ) -> dict:
+        self.logger.debug(f"Tool call: {name}({args})")
+        try:
+            if tool_id in allowed:
+                result = self.dispatch_tool(tool_id, args)
+            else:
+                result = self.__blocked_tool(name, allowed)
+        except Exception as e:
+            self.logger.error(f"Error executing tool '{name}': {e}")
+            result = {
+                "ok": False,
+                "error": f"Internal error executing tool '{name}({args})'",
+            }
+        self._log_tool_call(name, args, result)
+        self.logger.debug(f"Tool result: {name} -> {result}")
+        return result
+
+    def _execute_tool_call(
+        self,
+        tool_call: Any,
+        tool_ids: Dict[str, str],
+        allowed: Set[str],
+    ) -> dict:
+        """Run one tool call (or block it) and return its tool message."""
+        name = tool_call.function.name
+        tool_id = tool_ids.get(name)
+        raw_args = tool_call.function.arguments
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError as e:
+            self.logger.error(f"Error parsing tool args for '{name}': {e}")
+            result = {
+                "ok": False,
+                "error": f"Invalid JSON arguments `{raw_args}` for tool '{name}'",
+            }
+        else:
+            result = self._run_parsed_tool_call(name, tool_id, args, allowed)
+        return {
+            "role": "tool",
+            "tool_call_id": tool_call.id,
+            "name": name,
+            "content": json.dumps(result),
+        }
+
+    def _group_tool_calls(
+        self, tool_calls: list, tool_ids: Dict[str, str]
+    ) -> List[list]:
+        """Partition tool calls into parallel batches and serial singletons."""
+        groups: List[list] = []
+        parallel: list = []
+        for tool_call in tool_calls:
+            if tool_ids.get(tool_call.function.name) in self._SERIAL_TOOLS:
+                if parallel:
+                    groups.append(parallel)
+                    parallel = []
+                groups.append([tool_call])
+            else:
+                parallel.append(tool_call)
+        if parallel:
+            groups.append(parallel)
+        return groups
+
     def _dispatch_tool_calls(
         self,
         tool_calls: list,
         messages: list[dict],
         permitted: Optional[Sequence[str]] = None,
     ) -> None:
-        """Dispatch each requested tool call and append its result to messages.
+        """Dispatch requested tool calls, running non-serial tools in parallel.
 
-        A call to a tool outside the loop's allowed tools is blocked, not run.
+        Results are appended to `messages` in the original call order. A call
+        to a tool outside the loop's allowed tools is blocked, not run.
         """
         allowed = set(self._allowed_tools)
         if permitted is not None:
             allowed.intersection_update(permitted)
         tool_ids = {TOOLS[k]["function"]["name"]: k for k in self._tools}
-        for tool_call in tool_calls:
-            name = tool_call.function.name
-            tool_id = tool_ids.get(name)
-            args = tool_call.function.arguments
-            try:
-                args = json.loads(tool_call.function.arguments)
-                self.logger.debug(f"Tool call: {name}({args})")
-                if tool_id in allowed:
-                    result = self.dispatch_tool(tool_id, args)
-                else:
-                    result = self.__blocked_tool(name, allowed)
-                    self._log_tool_call(name, args, result)
-                self.logger.debug(f"Tool result: {name} -> {result}")
-            except json.JSONDecodeError as e:
-                self.logger.error(f"Error parsing tool args for '{name}': {e}")
-                result = {
-                    "ok": False,
-                    "error": f"Invalid JSON arguments `{args}` for tool '{name}'",
-                }
-            except Exception as e:
-                self.logger.error(f"Error executing tool '{name}': {e}")
-                result = {
-                    "ok": False,
-                    "error": f"Internal error executing tool '{name}({args})'",
-                }
 
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "name": name,
-                    "content": json.dumps(result),
-                }
-            )
+        for batch in self._group_tool_calls(tool_calls, tool_ids):
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = [
+                    pool.submit(self._execute_tool_call, tc, tool_ids, allowed)
+                    for tc in batch
+                ]
+                for future in futures:
+                    messages.append(future.result())
 
     def __blocked_tool(self, name: str, permitted: Set[str]) -> dict:
         allowed = sorted(TOOLS[k]["function"]["name"] for k in permitted)
@@ -779,6 +880,10 @@ class Agent:
         toks = file if isinstance(file, list) else re.split(r"\s+", file.strip())
         return [self._kernel_rel(t) for t in toks if t]
 
+    def _record_seen_files(self, *paths: str) -> None:
+        with self._state_lock:
+            self.seen_files.update(paths)
+
     def _rank_candidates(
         self, candidates: List[Dict[str, Any]], file_hints: List[str]
     ) -> List[Dict[str, Any]]:
@@ -789,7 +894,8 @@ class Agent:
         hints also feed the directory/subsystem proximity tiers.
         """
         hints = set(file_hints)
-        seen = self.seen_files | hints
+        with self._state_lock:
+            seen = self.seen_files | hints
 
         # TO-DO: add a tier for "#include files of a seen file
 
@@ -845,7 +951,7 @@ class Agent:
         total = len(ranked)
         definitions: List[Dict[str, Any]] = []
         for c in ranked[: self._DEFINITION_LIMIT]:
-            self.seen_files.add(c["file"])
+            self._record_seen_files(c["file"])
             definitions.append(
                 {
                     "name": c["name"],
@@ -915,8 +1021,7 @@ class Agent:
             entry["lines"].append(h["line"])
         caller_list = list(callers.values())
         limit = self._CALLERS_LIMIT
-        for c in caller_list[:limit]:
-            self.seen_files.add(c["path"])
+        self._record_seen_files(*(c["path"] for c in caller_list[:limit]))
         out: Dict[str, Any] = {
             "ok": True,
             "result": {
@@ -959,7 +1064,7 @@ class Agent:
         )
         definitions: List[Dict[str, Any]] = []
         for c, callees in zip(top, callees_lists):
-            self.seen_files.add(c["file"])
+            self._record_seen_files(c["file"])
             definitions.append(
                 {
                     "path": c["file"],
@@ -1195,8 +1300,7 @@ class Agent:
             }
             for h in hits[: self._GREP_LIMIT]
         ]
-        for r in results:
-            self.seen_files.add(r["path"])
+        self._record_seen_files(*(r["path"] for r in results))
         out: Dict[str, Any] = {
             "ok": True,
             "result": results,
@@ -1229,7 +1333,7 @@ class Agent:
         request_end = end if end is not None else cap_end
         effective_end = min(request_end, cap_end, total_lines)
         content = "".join(lines[start_1 - 1 : effective_end])
-        self.seen_files.add(rel)
+        self._record_seen_files(rel)
         return {
             "ok": True,
             "result": {
@@ -1272,7 +1376,7 @@ class Agent:
                     f"devicetree binding."
                 ),
             }
-        self.seen_files.add(rel)
+        self._record_seen_files(rel)
         return {"ok": True, "result": {"path": rel, "content": content}}
 
     def _tool_read_binding(self, compatible: Union[str, List[str]]) -> Dict[str, Any]:
@@ -1323,7 +1427,7 @@ class Agent:
         matches: List[Dict[str, Any]] = []
         for rel in rels[:5]:
             content = self.docker_manager.read_file(self._container_kernel_path(rel))
-            self.seen_files.add(rel)
+            self._record_seen_files(rel)
             entry: Dict[str, Any] = {"path": rel}
             if content is not False:
                 entry["content"] = content
@@ -1413,8 +1517,9 @@ class Agent:
         )
         line = f"{ts} | task={label} | iter={iteration} | call={name}({args_json}) | ok={ok}\n"
         try:
-            with open(log_path, "a") as f:
-                f.write(line)
+            with _TOOL_LOG_LOCK:
+                with open(log_path, "a") as f:
+                    f.write(line)
         except Exception as e:
             self.logger.debug(f"Failed to write tool_calls.log: {e}")
 
@@ -1788,8 +1893,9 @@ class Agent:
         follow-ups, or sub-questions spun off from another task."""
         path = self.tasks_path_for(self.current_label or "unit")
         record = {"event": "add", "id": id, "description": description}
-        with open(path, "a") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with self._state_lock:
+            with open(path, "a") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.logger.info(
             f"[tasks] add id={id!r} desc={description[:80]!r} (label={self.current_label})"
         )
@@ -1804,8 +1910,9 @@ class Agent:
         still open."""
         path = self.tasks_path_for(self.current_label or "unit")
         record = {"event": "complete", "id": id, "result": result, "note": note}
-        with open(path, "a") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with self._state_lock:
+            with open(path, "a") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.logger.info(
             f"[tasks] complete id={id!r} result={result!r} note={note[:80]!r} "
             f"(label={self.current_label})"
@@ -1822,25 +1929,26 @@ class Agent:
         path = self.tasks_path_for(self.current_label or "unit")
         adds: OrderedDict[str, str] = OrderedDict()
         completes: Dict[str, dict] = {}
-        if path.exists():
-            for line in path.read_text().splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                tid = rec.get("id")
-                if not tid:
-                    continue
-                if rec.get("event") == "add":
-                    adds.setdefault(tid, rec.get("description", ""))
-                elif rec.get("event") == "complete":
-                    completes[tid] = {
-                        "result": rec.get("result", ""),
-                        "note": rec.get("note", ""),
-                    }
+        with self._state_lock:
+            raw_lines = path.read_text().splitlines() if path.exists() else []
+        for line in raw_lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            tid = rec.get("id")
+            if not tid:
+                continue
+            if rec.get("event") == "add":
+                adds.setdefault(tid, rec.get("description", ""))
+            elif rec.get("event") == "complete":
+                completes[tid] = {
+                    "result": rec.get("result", ""),
+                    "note": rec.get("note", ""),
+                }
         tasks = []
         open_ids = []
         for tid, desc in adds.items():
@@ -1893,6 +2001,84 @@ class Agent:
         )
         return {"ok": True, "recorded": verdict or "verdict"}
 
+    def _subagent_iter_cap(self) -> int:
+        raw = os.environ.get("PATCHWISE_SUBAGENT_ITER_CAP")
+        return (
+            int(raw)
+            if raw and raw.isdigit() and int(raw) > 0
+            else self.SUBAGENT_ITER_CAP
+        )
+
+    def _build_subagent(self) -> "Agent":
+        """Construct a fresh read-only subagent sharing this agent's tool list."""
+        allowed = [
+            t for t in self._allowed_tools if t in self._READONLY_SUBAGENT_TOOLS
+        ]
+        return Agent(
+            self.kernel_path,
+            self.docker_manager.as_readonly(),
+            docs_subdir=self._docs_subdir,
+            tools=self._tools,
+            allowed_tools=allowed,
+            role="subagent",
+            ts_cache=self._ts_cache,
+        )
+
+    def subagent_system_prompt(self) -> Tuple[str, ...]:
+        """Return system-prompt segments used when this agent runs as a subagent."""
+        return (self.SUBAGENT_INSTRUCTIONS,)
+
+    def _run_subagent(self, description: str, prompt: str) -> Dict[str, Any]:
+        with self._state_lock:
+            self._subagent_counter += 1
+            label = f"subagent:{self._subagent_counter}"
+        subagent = self._build_subagent()
+        with self._state_lock:
+            self.subagents.append(subagent)
+        self.logger.info(f"[{label}] start: {description}")
+        user_content = (
+            f"{self.shared_user_prompt.rstrip()}\n\n{prompt}"
+            if self.shared_user_prompt.strip()
+            else prompt
+        )
+        messages = [
+            build_system_message(*subagent.subagent_system_prompt()),
+            {"role": "user", "content": user_content},
+        ]
+        answer = (
+            subagent.run_agent_loop(
+                messages,
+                max_iterations=self._subagent_iter_cap(),
+                label=label,
+            )
+            or ""
+        ).strip()
+        self.logger.info(
+            f"[{label}] done ({subagent.current_iteration} iter(s), "
+            f"{len(answer)} chars, cap_hit={subagent.hit_iteration_cap})."
+        )
+        if not answer:
+            self.logger.warning(f"[{label}] returned an empty response.")
+            return {
+                "ok": False,
+                "error": "Subagent returned an empty response.",
+            }
+        return {
+            "ok": True,
+            "result": answer,
+        }
+
+    def _tool_agent(self, description: str, prompt: str) -> Dict[str, Any]:
+        """Spawn a read-only subagent, bounded by `max_parallel_subagents`."""
+        description = (description or "").strip()
+        prompt = (prompt or "").strip()
+        if not description:
+            return {"ok": False, "error": "description must be a non-empty string"}
+        if not prompt:
+            return {"ok": False, "error": "prompt must be a non-empty string"}
+        with self._subagent_semaphore:
+            return self._run_subagent(description, prompt)
+
     def dispatch_tool(self, name: str, args: dict) -> dict:
         """Dispatch an agent tool by TOOLS id. Returns {ok, ...}."""
         read_tools = {
@@ -1909,6 +2095,7 @@ class Agent:
             "bash_timeout": self._tool_bash_timeout,
             "run_checkpatch": self._tool_run_checkpatch,
             "run_sparse": self._tool_run_sparse,
+            "agent": self._tool_agent,
             "record_finding": self._tool_record_finding,
             "record_verdict": self._tool_record_verdict,
             "task_add": self._tool_task_add,
@@ -1934,7 +2121,6 @@ class Agent:
             except Exception as e:
                 self.logger.error(f"tool '{name}' raised: {e}")
                 result = {"ok": False, "error": str(e)}
-        self._log_tool_call(name, args, result)
         return result
 
     def _files_in_diff(self) -> Set[str]:

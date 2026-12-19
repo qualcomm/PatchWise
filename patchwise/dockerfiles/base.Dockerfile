@@ -44,8 +44,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 
-# Set up a non-root user
-RUN useradd -m -s /bin/bash patchwise
+# Set up a non-root user and a read-only user for subagents.
+# Make /home/patchwise traversable so patchwise-ro can reach kernel/ and .venv/.
+RUN useradd -m -s /bin/bash patchwise && \
+    chmod 755 /home/patchwise && \
+    useradd -M -r -s /bin/bash patchwise-ro
 
 # Set the working directory
 WORKDIR /home/patchwise
@@ -57,8 +60,11 @@ RUN mkdir /home/patchwise/build && chown -R patchwise:patchwise /home/patchwise/
 RUN python3 -m venv /home/patchwise/.venv
 ENV PATH="/home/patchwise/.venv/bin:$PATH"
 ENV PATH="/usr/lib/ccache:$PATH"
+# Stop read-only git commands (status, diff) from taking optional .git/index.lock
+# locks so concurrent read-only execs do not collide; real git writes still lock.
 ENV CCACHE_DIR="/home/patchwise/build/.ccache" \
     CCACHE_MAXSIZE="40G" \
-    CCACHE_COMPILERCHECK="content"
+    CCACHE_COMPILERCHECK="content" \
+    GIT_OPTIONAL_LOCKS="0"
 
 USER patchwise

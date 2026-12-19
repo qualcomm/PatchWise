@@ -6,6 +6,7 @@
 import logging
 import math
 import os
+import queue
 import socket
 import subprocess
 import sys
@@ -13,9 +14,10 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Any, Iterator, Literal, Optional, Union
 
 import docker
 import requests
@@ -139,15 +141,18 @@ def _can_adopt_repo_owner(client: docker.DockerClient, owner: RepoOwner) -> bool
     return not names & {"name=rootless", "name=userns"}
 
 
-# Gives the image's patchwise user the owner's uid and gid, and hands it its
-# (0700) home directory. `usermod -u` is avoided because it re-owns every
+_ADOPT_REPO_OWNER_SCRIPT = """
+# Gives the image's patchwise user the owner's uid and gid, and keeps ~patchwise
+# traversable for patchwise-ro. `usermod -u` is avoided because it re-owns every
 # file under the home directory, and the kernel tree is mounted there; only
 # the directory itself is re-owned.
-_ADOPT_REPO_OWNER_SCRIPT = """
+# TODO: assign documented, config-overridable uid/gid to patchwise-ro so it
+# cannot collide with an adopted repo owner.
 set -e
 groupmod --non-unique --gid "$OWNER_GID" patchwise
 sed -i "s/^patchwise:x:[0-9]*:[0-9]*:/patchwise:x:$OWNER_UID:$OWNER_GID:/" /etc/passwd
 chown patchwise:patchwise ~patchwise
+chmod 755 ~patchwise
 """
 
 
@@ -182,6 +187,7 @@ _UNSET: Any = object()
 
 
 class DockerManager:
+    READONLY_USER = "patchwise-ro"
     _adopted_owner: Any = _UNSET
     _build_volume: Optional[str] = None
     sandbox_path = Path("/home") / PACKAGE_NAME
@@ -213,7 +219,9 @@ class DockerManager:
         self.repo_path = repo_path.resolve()
         self.commit_sha = commit_sha
         self.git_subdir = (git_subdir or "").strip("/")
+        self._container_lock = threading.Lock()
         self._container_object: Optional[Container] = None
+        self._exec_clients: queue.LifoQueue[docker.DockerClient] = queue.LifoQueue()
         self.client = _docker_client()
         require_workspace_root(str(self.repo_path))
         self._repo_managed = is_repo_managed(str(self.repo_path))
@@ -379,9 +387,10 @@ class DockerManager:
             )
 
     def _container(self) -> Container:
-        if self._container_object is None:
-            self._container_object = self.client.containers.get(self.container_name)
-        return self._container_object
+        with self._container_lock:
+            if self._container_object is None:
+                self._container_object = self.client.containers.get(self.container_name)
+            return self._container_object
 
     def _cleanup_container(self) -> None:
         try:
@@ -395,7 +404,8 @@ class DockerManager:
                 _error_text(error),
             )
         finally:
-            self._container_object = None
+            with self._container_lock:
+                self._container_object = None
 
     def _start_container(
         self, mounts: dict[str, dict[str, str]], *, reset_tree: bool
@@ -560,6 +570,34 @@ class DockerManager:
                 self._cleanup_overlays()
                 raise
 
+    def _borrow_exec_client(self) -> docker.DockerClient:
+        try:
+            return self._exec_clients.get_nowait()
+        except queue.Empty:
+            return _docker_client()
+
+    @contextmanager
+    def _exec_client(self) -> Iterator[docker.DockerClient]:
+        """Borrow a dedicated DockerClient so concurrent execs never share a Session."""
+        client = self._borrow_exec_client()
+        healthy = False
+        try:
+            yield client
+            healthy = True
+        finally:
+            if healthy:
+                self._exec_clients.put(client)
+            else:
+                client.close()
+
+    def _close_exec_clients(self) -> None:
+        while True:
+            try:
+                client = self._exec_clients.get_nowait()
+            except queue.Empty:
+                return
+            client.close()
+
     def _exec(
         self,
         command: list[str],
@@ -570,68 +608,66 @@ class DockerManager:
         user: Optional[str],
         environment: Optional[dict[str, str]],
     ) -> tuple[int, tuple[Any, Any]]:
-        container = self._container()
-        if input is None:
-            result = container.exec_run(
-                command, workdir=cwd, user=user, environment=environment, demux=True
-            )
-            stdout, stderr = result.output or (b"", b"")
-            # With demux=True, the SDK uses None for an empty output stream.
-            stdout, stderr = stdout or b"", stderr or b""
-            code = result.exit_code
-        else:
-            created = self.client.api.exec_create(
-                container.id,
+        container_id = self._container().id
+        with self._exec_client() as client:
+            api = client.api
+            exec_id = api.exec_create(
+                container_id,
                 command,
-                stdin=True,
+                stdin=input is not None,
                 stdout=True,
                 stderr=True,
                 workdir=cwd,
                 user=user,
                 environment=environment,
-            )
-            exec_id = created["Id"]
-            raw_socket = self.client.api.exec_start(exec_id, socket=True)
-            sock = getattr(raw_socket, "_sock", raw_socket)
-            payload = input.encode() if isinstance(input, str) else input
-            write_error: list[Exception] = []
+            )["Id"]
+            if input is None:
+                output = api.exec_start(exec_id, demux=True)
+                stdout, stderr = output or (b"", b"")
+                # With demux=True, the SDK uses None for an empty output stream.
+                stdout, stderr = stdout or b"", stderr or b""
+            else:
+                raw_socket = api.exec_start(exec_id, socket=True)
+                sock = getattr(raw_socket, "_sock", raw_socket)
+                payload = input.encode() if isinstance(input, str) else input
+                write_error: list[Exception] = []
 
-            # Sending stdin and draining stdout/stderr must happen concurrently:
-            # a command can produce output before it consumes all its input.
-            def write_stdin() -> None:
-                try:
-                    if payload:
-                        sock.sendall(payload)
+                # Sending stdin and draining stdout/stderr must happen concurrently:
+                # a command can produce output before it consumes all its input.
+                def write_stdin() -> None:
                     try:
-                        sock.shutdown(socket.SHUT_WR)
+                        if payload:
+                            sock.sendall(payload)
+                        try:
+                            sock.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                    except Exception as error:
+                        write_error.append(error)
+
+                writer = threading.Thread(target=write_stdin)
+                writer.start()
+                stdout, stderr = bytearray(), bytearray()
+                try:
+                    for stream, data in frames_iter(sock, tty=False):
+                        if stream == STDOUT:
+                            stdout.extend(data)
+                        elif stream == STDERR:
+                            stderr.extend(data)
+                finally:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
-                except Exception as error:
-                    write_error.append(error)
-
-            writer = threading.Thread(target=write_stdin)
-            writer.start()
-            stdout, stderr = bytearray(), bytearray()
-            try:
-                for stream, data in frames_iter(sock, tty=False):
-                    if stream == STDOUT:
-                        stdout.extend(data)
-                    elif stream == STDERR:
-                        stderr.extend(data)
-            finally:
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                response = getattr(raw_socket, "_response", None)
-                if response is not None:
-                    response.close()
-                raw_socket.close()
-                writer.join()
-            if write_error:
-                raise write_error[0]
-            code = self.client.api.exec_inspect(exec_id)["ExitCode"]
-            stdout, stderr = bytes(stdout), bytes(stderr)
+                    response = getattr(raw_socket, "_response", None)
+                    if response is not None:
+                        response.close()
+                    raw_socket.close()
+                    writer.join()
+                if write_error:
+                    raise write_error[0]
+                stdout, stderr = bytes(stdout), bytes(stderr)
+            code = api.exec_inspect(exec_id)["ExitCode"]
         if text:
             return code, (
                 stdout.decode(errors="replace"),
@@ -746,8 +782,10 @@ class DockerManager:
         self.logger.debug("%s completed in %ss", desc, elapsed)
         return stdout + stderr
 
-    def read_file(self, path: str) -> Union[str, Literal[False]]:
-        result = self.exec_command(["cat", path])
+    def read_file(
+        self, path: str, *, user: Optional[str] = None
+    ) -> Union[str, Literal[False]]:
+        result = self.exec_command(["cat", path], user=user)
         if result.exit_code != 0:
             self.logger.debug(
                 "read_file(%s) failed: %s", path, result.stderr_text().strip()
@@ -755,14 +793,20 @@ class DockerManager:
             return False
         return result.stdout_text()
 
-    def write_file(self, path: str, content: str) -> bool:
-        result = self.exec_command(["tee", path], input=content)
+    def write_file(
+        self, path: str, content: str, *, user: Optional[str] = None
+    ) -> bool:
+        result = self.exec_command(["tee", path], input=content, user=user)
         if result.exit_code != 0:
             self.logger.debug(
                 "write_file(%s) failed: %s", path, result.stderr_text().strip()
             )
             return False
         return True
+
+    def as_readonly(self) -> "ReadOnlyDockerManager":
+        """Return a view that runs every command as READONLY_USER."""
+        return ReadOnlyDockerManager(self)
 
     def stop_container(self) -> None:
         self.logger.debug("Stopping container %s...", self.container_name)
@@ -778,7 +822,9 @@ class DockerManager:
                 f"stop container {self.container_name}", error
             ) from error
         finally:
-            self._container_object = None
+            with self._container_lock:
+                self._container_object = None
+            self._close_exec_clients()
             self._cleanup_overlays()
 
     def _run_root(self, command: list[str], *, workdir: Optional[str] = None) -> None:
@@ -840,6 +886,43 @@ class DockerManager:
         self._run_root(["mkdir", "-p", directory])
         self._run_root(["chown", "-R", "patchwise:patchwise", directory])
         self._run_root(["chmod", "-R", "755", directory])
+
+
+class ReadOnlyDockerManager:
+    """Read-only view of a DockerManager that runs every exec as READONLY_USER."""
+
+    def __init__(self, manager: DockerManager, user: str = DockerManager.READONLY_USER):
+        self._manager = manager
+        self._user = user
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._manager, name)
+
+    def exec_command(
+        self,
+        command: list[str],
+        cwd: Optional[str] = None,
+        *,
+        input: Union[str, bytes, None] = None,
+        user: Optional[str] = None,
+        environment: Optional[dict[str, str]] = None,
+        wait_timeout: Optional[float] = None,
+    ) -> DockerExecResult:
+        del user
+        return self._manager.exec_command(
+            command,
+            cwd=cwd,
+            input=input,
+            user=self._user,
+            environment=environment,
+            wait_timeout=wait_timeout,
+        )
+
+    def read_file(self, path: str) -> Union[str, Literal[False]]:
+        return self._manager.read_file(path, user=self._user)
+
+    def write_file(self, path: str, content: str) -> bool:
+        return self._manager.write_file(path, content, user=self._user)
 
 
 # Global tracking for container orchestration

@@ -53,6 +53,10 @@ ai:
     # --repo-path, e.g. "kernel_platform/common". Leave empty to search the
     # workspace for it.
     docs_dir: ""
+    # Maximum subagents that may run concurrently. Set to 1 to run subagents
+    # sequentially, or 0 to disable subagents (e.g. on memory-constrained local
+    # GPUs).
+    max_parallel_subagents: 5
     code_review:
         # Prefix findings with the filter's low/medium/high impact rating.
         output_severity: false
@@ -68,6 +72,8 @@ ai:
         critic: ""
         # Reviews the change and records evidence-backed findings.
         reviewer: ""
+        # Investigates focused read-only questions on behalf of the reviewer.
+        subagent: ""
         # Proves or drops each finding against the false-positive guide.
         fp_filter: ""
         # Maps the kept findings onto patch lines for the final review.
