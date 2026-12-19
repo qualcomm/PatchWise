@@ -36,7 +36,6 @@ os.environ["PATCHWISE_SANDBOX_PATH"] = str(TESTS_DIR)
 import pytest
 from git import GitCommandError, InvalidGitRepositoryError, NoSuchPathError, Repo
 
-from patchwise.docker import DockerManager
 from patchwise.patch_review.ai_agent.tool_definitions import BASH_MAX_TIMEOUT
 from patchwise.patch_review.ai_review.ai_code_review import AiCodeReview
 from patchwise.ui import events
@@ -144,10 +143,6 @@ def review() -> AiCodeReview:
         f"Using kernel={KERNEL_DIR} head={head.hexsha[:12]} ({head.summary!r})",
         flush=True,
     )
-    # The Agent connects to the ts-cache eagerly; start it as the production
-    # path does (prepare_containers_and_build_volume) since this fixture builds
-    # the review directly.
-    DockerManager.ensure_ts_cache_service()
     instance = AiCodeReview(repo_path=str(KERNEL_DIR), commit=head)
     print("=== Running tests... ===\n", flush=True)
     return instance

@@ -65,11 +65,6 @@ class PatchReview(abc.ABC):
             self.docker_manager.build_image(dockerfile_path)
             CONTAINERS_BUILT[container_name] = self.docker_manager
 
-        # Initialize shared build volume once using base container
-        if not DockerManager.build_volume_initialized:
-            DockerManager.initialize_shared_build_volume(mount_root, self.commit.hexsha)
-            DockerManager.build_volume_initialized = True
-
         # Start container with shared volume
         self.docker_manager.start_container()
 

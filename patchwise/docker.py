@@ -178,8 +178,12 @@ class DockerExecResult:
         return self.stderr.decode(encoding, errors=errors)
 
 
+_UNSET: Any = object()
+
+
 class DockerManager:
-    build_volume_initialized = False
+    _adopted_owner: Any = _UNSET
+    _build_volume: Optional[str] = None
     sandbox_path = Path("/home") / PACKAGE_NAME
     build_dir = sandbox_path / "build"
     kernel_dir = sandbox_path / "kernel"
@@ -213,10 +217,11 @@ class DockerManager:
         self.client = _docker_client()
         require_workspace_root(str(self.repo_path))
         self._repo_managed = is_repo_managed(str(self.repo_path))
-        owner = RepoOwner.of(self.repo_path)
-        self._adopted_owner = (
-            owner if _can_adopt_repo_owner(self.client, owner) else None
-        )
+        if DockerManager._adopted_owner is _UNSET:
+            owner = RepoOwner.of(self.repo_path)
+            DockerManager._adopted_owner = (
+                owner if _can_adopt_repo_owner(self.client, owner) else None
+            )
         self._external_git_dir = self._find_external_git_dir()
 
     def _find_external_git_dir(self) -> Optional[Path]:
@@ -240,14 +245,6 @@ class DockerManager:
 
     def _overlay_volume_name(self, kind: str) -> str:
         return f"patchwise-{kind}-{self.container_name}"
-
-    @staticmethod
-    def _build_volume_name(adopted_owner: Optional[RepoOwner]) -> str:
-        # Build output and the ccache belong to the container's patchwise user,
-        # so each adopted uid gets a build volume of its own.
-        if adopted_owner is None:
-            return "patchwise-shared-build"
-        return f"patchwise-shared-build-{adopted_owner.uid}"
 
     @property
     def _overlays(self) -> list[tuple[str, Path, str]]:
@@ -435,6 +432,106 @@ class DockerManager:
                 ) from error
             raise
 
+    def _remove_container(self, name: str) -> None:
+        try:
+            self.client.containers.get(name).remove(force=True)
+        except NotFound:
+            pass
+        except _DOCKER_ERRORS as error:
+            # Best-effort so a cleanup failure does not obscure an earlier error.
+            self.logger.warning(
+                "Unable to remove container %s: %s", name, _error_text(error)
+            )
+
+    def _initialize_shared_build_volume(self) -> str:
+        # Build output and the ccache belong to the container's patchwise user,
+        # so each adopted uid gets a build volume of its own.
+        volume = (
+            "patchwise-shared-build"
+            if self._adopted_owner is None
+            else f"patchwise-shared-build-{self._adopted_owner.uid}"
+        )
+        try:
+            self.client.volumes.get(volume)
+            self.logger.debug("Volume %s already exists.", volume)
+        except NotFound:
+            self.client.volumes.create(volume)
+            self.logger.debug("Volume %s created successfully.", volume)
+        name = f"patchwise-init-{self.commit_sha[:8]}-{os.getpid()}"
+        ccache_dir = self.build_dir / ".ccache"
+
+        self._remove_container(name)
+        try:
+            container = self.client.containers.run(
+                "patchwise-base:latest",
+                ["tail", "-f", "/dev/null"],
+                detach=True,
+                name=name,
+                network_mode=self._network_mode,
+                volumes=self._mount(volume, f"{self.build_dir}:rw"),
+            )
+            if self._adopted_owner is not None:
+                _adopt_repo_owner(container, self._adopted_owner)
+            # A new volume starts with the image's build directory, which is
+            # owned by the image's patchwise uid.
+            _run_checked(
+                container,
+                ["chown", "patchwise:patchwise", str(self.build_dir)],
+                user="root",
+            )
+            _run_checked(container, ["mkdir", "-p", str(ccache_dir)], user="patchwise")
+            DockerManager._build_volume = volume
+            return volume
+        finally:
+            self._remove_container(name)
+
+    @classmethod
+    def _wait_ts_cache_ready(cls, container: Container, timeout: float = 120) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            result = container.exec_run(["redis-cli", "ping"], demux=True)
+            stdout, stderr = result.output or (b"", b"")
+            stdout, stderr = stdout or b"", stderr or b""
+            if stdout.strip() == b"PONG":
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    f"ts-cache container {cls._ts_cache_container} not ready after {timeout}s: {(stdout + stderr).decode(errors='replace').strip()}"
+                )
+            time.sleep(1)
+
+    def _ensure_ts_cache_service(self) -> None:
+        if DockerManager.ts_cache_initialized:
+            return
+        try:
+            container = self.client.containers.get(self._ts_cache_container)
+            container.reload()
+            if container.status != "running":
+                container.start()
+        except NotFound:
+            host, port = redis_address()
+            container = self.client.containers.run(
+                "redis:alpine",
+                [
+                    "redis-server",
+                    "--maxmemory",
+                    "5gb",
+                    "--maxmemory-policy",
+                    "allkeys-lru",
+                    "--save",
+                    "900 1 300 100",
+                    "--dir",
+                    "/data",
+                ],
+                detach=True,
+                name=self._ts_cache_container,
+                ports={f"{self._ts_cache_container_port}/tcp": (host, port)},
+                volumes=self._mount(self._ts_cache_volume, "/data:rw"),
+            )
+        self._wait_ts_cache_ready(container)
+        self.logger.debug("ts-cache container %s started.", self._ts_cache_container)
+        DockerManager.ts_cache_initialized = True
+
     def start_container(
         self,
         mounts: Optional[dict[Path, str]] = None,
@@ -442,13 +539,11 @@ class DockerManager:
         mount_shared_build: bool = True,
         reset_tree: bool = True,
     ) -> None:
+        self._ensure_ts_cache_service()
         docker_mounts: dict[str, dict[str, str]] = {}
         if mount_shared_build:
-            docker_mounts.update(
-                self._mount(
-                    self._build_volume_name(self._adopted_owner), f"{self.build_dir}:rw"
-                )
-            )
+            volume = self._build_volume or self._initialize_shared_build_volume()
+            docker_mounts.update(self._mount(volume, f"{self.build_dir}:rw"))
         for host, destination in (mounts or {}).items():
             docker_mounts.update(self._mount(str(host), destination))
         # Users are responsible for preparing repo-managed trees for review;
@@ -685,114 +780,6 @@ class DockerManager:
         finally:
             self._container_object = None
             self._cleanup_overlays()
-
-    @classmethod
-    def initialize_shared_build_volume(
-        cls, repo_path: Path, current_commit_sha: str
-    ) -> None:
-        if cls.build_volume_initialized:
-            return
-        client = _docker_client()
-        logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
-        owner = RepoOwner.of(repo_path)
-        adopted = owner if _can_adopt_repo_owner(client, owner) else None
-        volume = cls._build_volume_name(adopted)
-        try:
-            client.volumes.get(volume)
-            logger.debug("Volume %s already exists.", volume)
-        except NotFound:
-            client.volumes.create(volume)
-            logger.debug("Volume %s created successfully.", volume)
-        name = f"patchwise-init-{current_commit_sha[:8]}-{os.getpid()}"
-        ccache_dir = cls.build_dir / ".ccache"
-
-        try:
-            try:
-                client.containers.get(name).remove(force=True)
-            except NotFound:
-                pass
-            container = client.containers.run(
-                "patchwise-base:latest",
-                ["tail", "-f", "/dev/null"],
-                detach=True,
-                name=name,
-                network_mode=cls._network_mode,
-                volumes=cls._mount(volume, f"{cls.build_dir}:rw"),
-            )
-            if adopted is not None:
-                _adopt_repo_owner(container, adopted)
-            # A new volume starts with the image's build directory, which is
-            # owned by the image's patchwise uid.
-            _run_checked(
-                container,
-                ["chown", "patchwise:patchwise", str(cls.build_dir)],
-                user="root",
-            )
-            _run_checked(container, ["mkdir", "-p", str(ccache_dir)], user="patchwise")
-            cls.build_volume_initialized = True
-        finally:
-            try:
-                client.containers.get(name).remove(force=True)
-            except NotFound:
-                pass
-            except _DOCKER_ERRORS as error:
-                # Preserve an initialization failure; a best-effort cleanup
-                # failure should not obscure the operation that caused it.
-                logger.warning(
-                    "Unable to remove build-volume initialization container %s: %s",
-                    name,
-                    _error_text(error),
-                )
-
-    @classmethod
-    def ensure_ts_cache_service(cls) -> None:
-        if cls.ts_cache_initialized:
-            return
-        client = _docker_client()
-        logger = logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
-        try:
-            container = client.containers.get(cls._ts_cache_container)
-            container.reload()
-            if container.status != "running":
-                container.start()
-        except NotFound:
-            host, port = redis_address()
-            container = client.containers.run(
-                "redis:alpine",
-                [
-                    "redis-server",
-                    "--maxmemory",
-                    "5gb",
-                    "--maxmemory-policy",
-                    "allkeys-lru",
-                    "--save",
-                    "900 1 300 100",
-                    "--dir",
-                    "/data",
-                ],
-                detach=True,
-                name=cls._ts_cache_container,
-                ports={f"{cls._ts_cache_container_port}/tcp": (host, port)},
-                volumes=cls._mount(cls._ts_cache_volume, "/data:rw"),
-            )
-        cls._wait_ts_cache_ready(container)
-        logger.debug("ts-cache container %s started.", cls._ts_cache_container)
-        cls.ts_cache_initialized = True
-
-    @classmethod
-    def _wait_ts_cache_ready(cls, container: Container, timeout: float = 120) -> None:
-        deadline = time.monotonic() + timeout
-        while True:
-            result = container.exec_run(["redis-cli", "ping"], demux=True)
-            stdout, stderr = result.output or (b"", b"")
-            stdout, stderr = stdout or b"", stderr or b""
-            if stdout.strip() == b"PONG":
-                return
-            if time.monotonic() > deadline:
-                raise RuntimeError(
-                    f"ts-cache container {cls._ts_cache_container} not ready after {timeout}s: {(stdout + stderr).decode(errors='replace').strip()}"
-                )
-            time.sleep(1)
 
     def _run_root(self, command: list[str], *, workdir: Optional[str] = None) -> None:
         _run_checked(self._container(), command, user="root", workdir=workdir)

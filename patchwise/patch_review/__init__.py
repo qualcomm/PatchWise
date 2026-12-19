@@ -41,10 +41,10 @@ class PatchReviewResults:
         return f"PatchReviewResults(commit={self.commit}, results={self.results})"
 
 
-def prepare_containers_and_build_volume(
+def prepare_containers(
     reviews: set[str], commit: Commit, repo_path: str, commit_dir: str = ""
 ) -> None:
-    """Build all required containers and initialize shared build volume upfront."""
+    """Build all required Docker images upfront."""
     from patchwise.docker import DockerManager
     from patchwise.patch_review.patch_review import DOCKERFILES_PATH
     from patchwise.utils.repo_workspace import resolve_git_tree
@@ -96,11 +96,6 @@ def prepare_containers_and_build_volume(
             )
             manager.build_image(dockerfile_path)
             built_images.add(image_tag)
-
-    # Initialize shared build volume using base container
-    DockerManager.initialize_shared_build_volume(Path(repo_path), commit.hexsha)
-
-    DockerManager.ensure_ts_cache_service()
 
     logger.info("Container preparation complete.")
 
@@ -155,8 +150,8 @@ def review_commit(
 
     register_containers_cleanup()
 
-    # Prepare containers and build volume upfront
-    prepare_containers_and_build_volume(reviews, commit, repo_path, commit_dir)
+    # Build required Docker images upfront
+    prepare_containers(reviews, commit, repo_path, commit_dir)
 
     output = PatchReviewResults(commit)
     collected_results = {}

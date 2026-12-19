@@ -410,7 +410,6 @@ site. Then end your turn with your final root cause, mechanism, and fix
         dm.build_image(dockerfile)
         # Register for the atexit/signal container cleanup in patch_review
         CONTAINERS_BUILT[container_name] = dm
-        DockerManager.ensure_ts_cache_service()
         mounts = {self.crashdump_dir: f"{DUMP_MOUNT_POINT}:ro"}
         if self.build_dir is not None:
             mounts[self.build_dir] = f"{BUILD_MOUNT_POINT}:ro"

@@ -15,6 +15,7 @@ from docker.errors import DockerException, NotFound
 
 from patchwise import PACKAGE_PATH
 from patchwise.docker import (
+    _UNSET,
     DockerExecResult,
     DockerManager,
     RepoOwner,
@@ -82,12 +83,15 @@ def test_mount_preserves_destination_mode(target, expected):
 
 
 @pytest.mark.parametrize("target", ["/input", "/input:ro", "/input:rw"])
-def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(target):
+def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(
+    monkeypatch, target
+):
     manager = object.__new__(DockerManager)
     manager._repo_managed = False
-    manager._adopted_owner = RepoOwner(uid=4000, gid=200)
     manager._start_container = Mock()
     manager._fix_build_directory_permissions = Mock()
+    monkeypatch.setattr(DockerManager, "ts_cache_initialized", True)
+    monkeypatch.setattr(DockerManager, "_build_volume", "patchwise-shared-build-4000")
 
     manager.start_container({"host": target})
 
@@ -106,47 +110,54 @@ def test_start_container_preserves_caller_mount_mode_and_writable_build_volume(t
     )
 
 
-def test_start_container_uses_default_build_volume_when_owner_not_adopted():
+def test_start_container_initializes_build_volume_only_when_mounted_and_uninitialized(
+    monkeypatch,
+):
     manager = object.__new__(DockerManager)
     manager._repo_managed = False
-    manager._adopted_owner = None
     manager._start_container = Mock()
     manager._fix_build_directory_permissions = Mock()
-
-    manager.start_container()
-
-    manager._start_container.assert_called_once_with(
-        {
-            "patchwise-shared-build": {
-                "bind": str(manager.build_dir),
-                "mode": "rw",
-            },
-        },
-        reset_tree=True,
+    manager._ensure_ts_cache_service = Mock()
+    init_volume = Mock(
+        side_effect=lambda: setattr(DockerManager, "_build_volume", "vol") or "vol"
     )
+    manager._initialize_shared_build_volume = init_volume
+    monkeypatch.setattr(DockerManager, "_build_volume", None)
+
+    manager.start_container(mount_shared_build=False)
+    init_volume.assert_not_called()
+    assert manager._ensure_ts_cache_service.call_count == 1
+
+    manager.start_container(mount_shared_build=True)
+    manager.start_container(mount_shared_build=True)
+    init_volume.assert_called_once()
+    assert manager._ensure_ts_cache_service.call_count == 3
 
 
 def test_shared_build_initialization_mount_is_writable_and_name_includes_pid(
-    monkeypatch, tmp_path
+    monkeypatch,
 ):
-    client = _mock_docker_client()
-    container = client.containers.run.return_value
+    manager = _overlay_manager()
+    manager.commit_sha = "abcdef012345"
+    container = manager.client.containers.run.return_value
     container.exec_run.return_value.exit_code = 0
-    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
     monkeypatch.setattr("patchwise.docker.os.getpid", lambda: 123)
-    monkeypatch.setattr(DockerManager, "build_volume_initialized", False)
-    monkeypatch.setattr(RepoOwner, "of", lambda _path: RepoOwner(uid=4000, gid=200))
+    monkeypatch.setattr(DockerManager, "_build_volume", None)
+    monkeypatch.setattr(DockerManager, "_adopted_owner", RepoOwner(uid=4000, gid=200))
 
-    DockerManager.initialize_shared_build_volume(tmp_path, "abcdef012345")
+    volume = manager._initialize_shared_build_volume()
 
-    assert client.containers.run.call_args.kwargs["volumes"] == {
+    assert volume == "patchwise-shared-build-4000"
+    assert DockerManager._build_volume == "patchwise-shared-build-4000"
+    assert manager.client.containers.run.call_args.kwargs["volumes"] == {
         "patchwise-shared-build-4000": {
             "bind": str(DockerManager.build_dir),
             "mode": "rw",
         }
     }
     assert (
-        client.containers.run.call_args.kwargs["name"] == "patchwise-init-abcdef01-123"
+        manager.client.containers.run.call_args.kwargs["name"]
+        == "patchwise-init-abcdef01-123"
     )
     exec_calls = container.exec_run.call_args_list
     assert len(exec_calls) == 3
@@ -165,19 +176,21 @@ def test_shared_build_initialization_mount_is_writable_and_name_includes_pid(
     assert exec_calls[2].kwargs["user"] == "patchwise"
 
 
-def test_shared_build_initialization_uses_default_volume_without_adoption_when_disallowed(
-    monkeypatch, tmp_path
+def test_shared_build_initialization_uses_default_volume_without_adoption(
+    monkeypatch,
 ):
-    client = _mock_docker_client("name=rootless")
-    container = client.containers.run.return_value
+    manager = _overlay_manager()
+    manager.commit_sha = "abcdef012345"
+    container = manager.client.containers.run.return_value
     container.exec_run.return_value.exit_code = 0
-    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
-    monkeypatch.setattr(DockerManager, "build_volume_initialized", False)
-    monkeypatch.setattr(RepoOwner, "of", lambda _path: RepoOwner(uid=4000, gid=200))
+    monkeypatch.setattr(DockerManager, "_build_volume", None)
+    monkeypatch.setattr(DockerManager, "_adopted_owner", None)
 
-    DockerManager.initialize_shared_build_volume(tmp_path, "abcdef012345")
+    volume = manager._initialize_shared_build_volume()
 
-    assert client.containers.run.call_args.kwargs["volumes"] == {
+    assert volume == "patchwise-shared-build"
+    assert DockerManager._build_volume == "patchwise-shared-build"
+    assert manager.client.containers.run.call_args.kwargs["volumes"] == {
         "patchwise-shared-build": {
             "bind": str(DockerManager.build_dir),
             "mode": "rw",
@@ -190,6 +203,24 @@ def test_shared_build_initialization_uses_default_volume_without_adoption_when_d
         (["chown", "patchwise:patchwise", str(DockerManager.build_dir)], "root"),
         (["mkdir", "-p", str(DockerManager.build_dir / ".ccache")], "patchwise"),
     ]
+
+
+def test_init_resolves_adopted_owner_once(monkeypatch, tmp_path):
+    client = _mock_docker_client()
+    owner_of = Mock(return_value=RepoOwner(uid=4000, gid=200))
+    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
+    monkeypatch.setattr("patchwise.docker.require_workspace_root", lambda _p: None)
+    monkeypatch.setattr("patchwise.docker.is_repo_managed", lambda _p: False)
+    monkeypatch.setattr(DockerManager, "_find_external_git_dir", lambda _self: None)
+    monkeypatch.setattr(RepoOwner, "of", owner_of)
+    monkeypatch.setattr(DockerManager, "_adopted_owner", _UNSET)
+
+    first = DockerManager("patchwise-base:latest", "c1", tmp_path, "deadbeef")
+    second = DockerManager("patchwise-base:latest", "c2", tmp_path, "deadbeef")
+
+    assert first._adopted_owner == RepoOwner(uid=4000, gid=200)
+    assert second._adopted_owner == RepoOwner(uid=4000, gid=200)
+    owner_of.assert_called_once_with(tmp_path.resolve())
 
 
 def test_exec_demuxes_interleaved_socket_frames_and_writes_stdin():
@@ -384,39 +415,39 @@ def test_start_container_cleans_container_and_overlay_after_preparation_failure(
 
 
 def test_ts_cache_restarts_existing_stopped_container(monkeypatch):
-    client = Mock()
+    manager = _overlay_manager()
     container = Mock(status="exited")
-    client.containers.get.return_value = container
-    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
+    manager.client.containers.get.return_value = container
     monkeypatch.setattr(DockerManager, "_wait_ts_cache_ready", Mock())
     monkeypatch.setattr(DockerManager, "ts_cache_initialized", False)
 
-    DockerManager.ensure_ts_cache_service()
+    manager._ensure_ts_cache_service()
 
     container.reload.assert_called_once()
     container.start.assert_called_once()
     DockerManager._wait_ts_cache_ready.assert_called_once_with(container)
+    assert DockerManager.ts_cache_initialized is True
 
 
 def test_ts_cache_creates_container_when_absent(monkeypatch):
-    client = Mock()
-    client.containers.get.side_effect = NotFound("missing")
+    manager = _overlay_manager()
+    manager.client.containers.get.side_effect = NotFound("missing")
     container = Mock()
-    client.containers.run.return_value = container
-    monkeypatch.setattr("patchwise.docker._docker_client", lambda: client)
+    manager.client.containers.run.return_value = container
     monkeypatch.setattr("patchwise.docker.redis_address", lambda: ("127.0.0.1", 6380))
     monkeypatch.setattr(DockerManager, "_wait_ts_cache_ready", Mock())
     monkeypatch.setattr(DockerManager, "ts_cache_initialized", False)
 
-    DockerManager.ensure_ts_cache_service()
+    manager._ensure_ts_cache_service()
 
-    assert client.containers.run.call_args.kwargs["ports"] == {
+    assert manager.client.containers.run.call_args.kwargs["ports"] == {
         "6379/tcp": ("127.0.0.1", 6380)
     }
-    assert client.containers.run.call_args.kwargs["volumes"] == {
+    assert manager.client.containers.run.call_args.kwargs["volumes"] == {
         DockerManager._ts_cache_volume: {"bind": "/data", "mode": "rw"}
     }
     DockerManager._wait_ts_cache_ready.assert_called_once_with(container)
+    assert DockerManager.ts_cache_initialized is True
 
 
 @pytest.mark.parametrize(
@@ -613,16 +644,17 @@ def test_start_container_preserves_preparation_error_when_cleanup_fails(error):
     assert manager._container_object is None
 
 
-def test_start_container_cleans_resources_after_permission_failure():
+def test_start_container_cleans_resources_after_permission_failure(monkeypatch):
     manager = object.__new__(DockerManager)
     manager._repo_managed = False
-    manager._adopted_owner = RepoOwner(uid=4000, gid=200)
     manager._start_container = Mock()
     manager._fix_build_directory_permissions = Mock(
         side_effect=RuntimeError("chown failed")
     )
     manager._cleanup_container = Mock()
     manager._cleanup_overlays = Mock()
+    monkeypatch.setattr(DockerManager, "ts_cache_initialized", True)
+    monkeypatch.setattr(DockerManager, "_build_volume", "patchwise-shared-build-4000")
 
     with pytest.raises(RuntimeError, match="chown failed"):
         manager.start_container()
