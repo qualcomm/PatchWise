@@ -302,7 +302,10 @@ workspace-relative paths, line numbers, and relevant excerpts.
         self.time_waiting_for_ai_response += time.monotonic() - t0
         usage = getattr(response, "usage", None)
         if usage is not None:
-            self.tokens_used += getattr(usage, "total_tokens", 0) or 0
+            total_tokens = getattr(usage, "total_tokens", 0) or 0
+            self.tokens_used += total_tokens
+            if total_tokens:
+                events.emit(events.TOKENS, delta=total_tokens)
             pt = getattr(usage, "prompt_tokens", 0) or 0
             self.last_prompt_tokens = pt
             self.peak_prompt_tokens = max(self.peak_prompt_tokens, pt)

@@ -159,6 +159,7 @@ class Dashboard:
         self.iter_n = 0
         self.iter_cap = 0
         self.tokens = 0
+        self._phase_tokens = 0
         self.budget = 0
         self._status_override: Optional[str] = None
         self.tool_calls: deque = deque(maxlen=_ACT_ROWS)
@@ -234,12 +235,10 @@ class Dashboard:
         right = Text(no_wrap=True, overflow="crop")
         if self.iter_cap:
             right.append(f"iter {self.iter_n}/{self.iter_cap}   ", style="dim")
-        if self.budget:
-            near = self.tokens >= 0.8 * self.budget
-            right.append(f"{self.tokens / 1e6:.2f}M/{self.budget / 1e6:.2f}M tok   ",
+        if self.tokens:
+            near = bool(self.budget and self._phase_tokens >= 0.8 * self.budget)
+            right.append(f"{self.tokens / 1e6:.2f}M tok   ",
                          style="yellow" if near else "dim")
-        elif self.tokens:
-            right.append(f"{self.tokens / 1e6:.2f}M tok   ", style="dim")
         right.append(self._elapsed(), style="dim")
 
         bar = Table.grid(expand=True)
@@ -487,6 +486,12 @@ class Dashboard:
             with self._lock:
                 self.phase = f.get("name", "") or self.phase
 
+        elif kind == events.TOKENS:
+            delta = f.get("delta") or 0
+            if delta:
+                with self._lock:
+                    self.tokens += delta
+
         elif kind == events.ITERATION:
             label = f.get("label", "") or ""
             if label.startswith("subagent:"):
@@ -495,8 +500,8 @@ class Dashboard:
                 self.label = label or self.label
                 self.iter_n = f.get("n", 0)
                 self.iter_cap = f.get("cap", 0)
-                self.tokens = f.get("tokens", self.tokens) or self.tokens
-                self.budget = f.get("budget", self.budget) or self.budget
+                self._phase_tokens = f.get("tokens") or 0
+                self.budget = f.get("budget") or 0
 
         elif kind == events.TOOL_CALL:
             label = f.get("label", "") or ""
@@ -600,8 +605,11 @@ class Dashboard:
                 self._print_accepted(self._last_engineer)
 
         elif kind == events.RUN_DONE:
+            summary = f.get("summary") or {}
             with self._lock:
-                self.done_summary = f.get("summary") or {}
+                self.done_summary = summary
+                if summary.get("tokens") is not None:
+                    self.tokens = summary["tokens"]
             if (self.pipeline == "rca" and not self._accepted_printed
                     and self._last_engineer):
                 self._print_accepted(self._last_engineer)
@@ -620,7 +628,10 @@ class Dashboard:
 
     def summary_panel(self) -> Panel:
         s = self.done_summary or {}
-        tok = f"{self.tokens:,}" + (f" / {self.budget:,}" if self.budget else "")
+        total_tokens = s.get("tokens")
+        if total_tokens is None:
+            total_tokens = self.tokens
+        tok = f"{total_tokens:,}"
 
         meta = Table.grid(padding=(0, 2))
         meta.add_column(style="bold dim", no_wrap=True)
