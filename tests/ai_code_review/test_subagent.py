@@ -434,17 +434,19 @@ def test_ai_code_review_setup_gates_agent_tool_on_max_parallel_subagents(
     assert ("subagent" in review.get_agents()) is (limit > 0)
 
 
-def test_dashboard_keeps_reviewer_iteration_when_subagent_emits_events():
+def test_dashboard_keeps_reviewer_iteration_and_sums_tokens_across_agents():
     console = Console(file=io.StringIO(), width=80, force_terminal=True)
     dash = Dashboard(console)
     dash.on_event(
         events.ITERATION,
         {"label": "exec:t1", "n": 12, "cap": 100, "tokens": 500_000, "budget": 0},
     )
+    dash.on_event(events.TOKENS, {"delta": 500_000})
     dash.on_event(
         events.ITERATION,
         {"label": "subagent:1", "n": 2, "cap": 25, "tokens": 10_000, "budget": 0},
     )
+    dash.on_event(events.TOKENS, {"delta": 10_000})
     dash.on_event(
         events.TOOL_CALL,
         {
@@ -459,6 +461,14 @@ def test_dashboard_keeps_reviewer_iteration_when_subagent_emits_events():
     assert dash.label == "exec:t1"
     assert dash.iter_n == 12
     assert dash.iter_cap == 100
-    assert dash.tokens == 500_000
+    assert dash.tokens == 510_000
     rendered = "\n".join(dash._footer_lines(80))
     assert "trace irq locking" in rendered
+    assert "0.51M tok" in rendered
+
+    dash.on_event(events.RUN_DONE, {"summary": {"tokens": 750_000}})
+    assert dash.tokens == 750_000
+    cap = Console(no_color=True, width=100)
+    with cap.capture() as c:
+        cap.print(dash.summary_panel())
+    assert "750,000" in c.get()

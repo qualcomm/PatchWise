@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 RUN_START = "run_start"          # pipeline, target, model
 PHASE = "phase"                  # name  (plan|execution|filter|engineer|maintainer)
 ITERATION = "iteration"          # label, n, cap, tokens, budget, peak
+TOKENS = "tokens"                # delta (tokens added by one completion)
 TOOL_CALL = "tool_call"          # label, iter, name, args, ok
 PLAN = "plan"                    # tasks: [{id, dimension, focus, files, symbols}]
 CRITIC = "critic"                # round, material, feedback: [str]
