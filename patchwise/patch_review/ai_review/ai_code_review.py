@@ -170,43 +170,24 @@ The request lists tools, but you may not call any of them. Any tool use is block
         return False
 
     def __get_kernel_coding_style(self) -> str:
-        """Load coding-style guides relevant to this change.
-
-        Everything gets the kernel coding style; DT patches also get the
-        devicetree coding style.
-        """
-        docs = [
-            {
-                "name": "Kernel Coding Style Guidelines",
-                "path": str(
-                    self.__docs_kernel_path / "Documentation/process/coding-style.rst"
-                ),
-            },
-        ]
+        bundle = (
+            "## Kernel Coding Style Guidelines:\n\n"
+            "Available in the kernel tree at "
+            "`Documentation/process/coding-style.rst`.\n\n"
+        )
         if self.__touches_devicetree():
-            docs.append(
-                {
-                    "name": "Devicetree Coding Style Guidelines",
-                    "path": str(
-                        self.__docs_kernel_path
-                        / "Documentation/devicetree/bindings/dts-coding-style.rst"
-                    ),
-                }
+            bundle += (
+                "## Devicetree Coding Style Guidelines:\n\n"
+                "Available in the kernel tree at "
+                "`Documentation/devicetree/bindings/dts-coding-style.rst`.\n\n"
             )
-        return self.__load_prompt_bundle(docs)
+        return bundle
 
     def __get_submitting_patches(self) -> str:
-        """Load the kernel patch-submission conventions (commit message, tags)."""
-        return self.__load_prompt_bundle(
-            [
-                {
-                    "name": "Submitting Patches Guidelines",
-                    "path": str(
-                        self.__docs_kernel_path
-                        / "Documentation/process/submitting-patches.rst"
-                    ),
-                },
-            ],
+        return (
+            "## Submitting Patches Guidelines:\n\n"
+            "Available in the kernel tree at "
+            "`Documentation/process/submitting-patches.rst`.\n\n"
         )
 
     # per-phase system prompts
@@ -228,7 +209,6 @@ The request lists tools, but you may not call any of them. Any tool use is block
         return (
             self.__get_submitting_patches()
             + self.__get_kernel_coding_style()
-            + get_technical_patterns()
         )
 
     def _date_header(self) -> str:
@@ -448,21 +428,21 @@ class PlanCritic(ReviewAgent):
 # Plan Critic
 
 You critique a planner's work-list for a kernel patch. You have access to
-references the planner did not have — the kernel failure taxonomy above, the
-subsystem review guides, and the kernel's own `Documentation/` — as well as the
-patch itself: its diff and commit message.
+references the planner did not have — the kernel's own `Documentation/` and the
+subsystem review guides — as well as the patch itself: its diff and commit
+message.
 You do **not** edit the work-list. You only give the planner feedback; the
 planner revises its own tasks.
 
 Check the work-list against the diff and report:
 
-1. Coverage gaps: consult the failure taxonomy and the relevant subsystem review
-   guides, and name a defect class they enumerate that this change plausibly
-   touches and no unit would catch. A documented contract in `Documentation/`
-   the change touches counts too. Name the concern and the file/symbol it
-   applies to. Coverage also includes code quality: comments, commit message,
-   spelling/grammar, dead code, or tags that the coding-style or
-   patch-submission guidelines above speak to and no unit covers.
+1. Coverage gaps: consult the relevant subsystem review guides and
+   `Documentation/`, and name any defect class, subsystem invariant, or
+   documented contract that this change plausibly touches and no unit would
+   catch. Name the concern and the file/symbol it applies to. Coverage also
+   includes code quality: comments, commit message, spelling/grammar, dead code,
+   or tags that the kernel coding-style or patch-submission guidelines cover
+   and no unit examines.
 2. Patch-derived gaps: a question raised by the diff or commit message itself —
    evidence, examples, or design decisions in the patch that no unit examines.
 3. Variant coverage: whether the work-list spans the config, arch, and hardware
@@ -475,7 +455,7 @@ Check the work-list against the diff and report:
    choice and its alternative.
 5. Missing counterparts: whether the work-list checks that each operation the
    patch adds has its required counterpart. Name a missing counterpart and the
-   symbol it belongs with; the taxonomy enumerates the paired-operation classes.
+   symbol it belongs with.
 6. Task form: a unit whose starting point states a conclusion rather than
    directing an investigation — it should point toward code to examine, not
    describe what the examination will reveal.
@@ -731,8 +711,6 @@ Consult the relevant subsystem review guides when a subsystem invariant is
 relevant. Read kernel `Documentation/` sections when a contract is relevant.
 Ground each issue in a concrete execution path through the real code: the actual
 implementation behind every behaviour the issue relies on.
-
-The Kernel Technical Patterns above catalog common kernel defect classes.
 
 Report every issue you can ground in the code by calling `record_finding(location,
 finding)` as you confirm it. Where a fix is clear, include it in the finding

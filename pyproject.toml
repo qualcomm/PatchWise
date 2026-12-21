@@ -55,8 +55,8 @@ patchwise = [
     "patches/**",
     "default_config.yaml",
     "dockerfiles/*",
+    "patch_review/ai_review/false-positive-guide.md",
     "../thirdparty/review-prompts/kernel/technical-patterns.md",
-    "../thirdparty/review-prompts/kernel/false-positive-guide.md",
     "../thirdparty/review-prompts/kernel/subsystem/*.md",
 ]
 
