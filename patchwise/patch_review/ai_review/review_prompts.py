@@ -58,9 +58,9 @@ def get_technical_patterns() -> str:
 
 
 def get_false_positive_guide() -> str:
-    """The prove-or-drop rubric for separating real issues from plausible ones."""
+    """The PatchWise false-positive guide for separating real issues from false positives."""
     return _load_review_prompt(
-        "False Positive Guide", KERNEL_REVIEW_PROMPTS_PATH / "false-positive-guide.md"
+        "False Positive Guide", AI_REVIEW_DIR / "false-positive-guide.md"
     )
 
 
