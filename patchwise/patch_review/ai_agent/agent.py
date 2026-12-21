@@ -289,9 +289,6 @@ workspace-relative paths, line numbers, and relevant excerpts.
             kwargs["extra_headers"] = {**configured_headers, **request_headers}
         if self.reasoning_effort:
             kwargs.setdefault("reasoning_effort", self.reasoning_effort)
-            allowed = kwargs.setdefault("allowed_openai_params", [])
-            if "reasoning_effort" not in allowed:
-                allowed.append("reasoning_effort")
         self._inject_prompt_caching(kwargs)
         self.logger.debug(
             "Making API call with model: %s, api_base: %s",

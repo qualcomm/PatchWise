@@ -115,7 +115,6 @@ def test_filter_uses_shared_json_completion(
         assert call.kwargs["model"] == (override or DEFAULT_MODEL)
         assert call.kwargs["api_key"] == "fake-test-key"
         assert call.kwargs["reasoning_effort"] == "low"
-        assert "reasoning_effort" in call.kwargs["allowed_openai_params"]
         assert "tools" not in call.kwargs
     payload = json.loads(provider.call_args.kwargs["messages"][1]["content"])
     assert payload["commit_message"] == "Support the SoM board"
