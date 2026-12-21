@@ -66,6 +66,9 @@ def test_render_kept_combines_severity_and_false_positive_prefixes():
     assert not FpFilter.is_dropped(entry)
 
 
+_COMMIT_SHA = "abc123def456"
+
+
 def _review(tmp_path):
     review = AiCodeReview.__new__(AiCodeReview)
     review.docker_manager = SimpleNamespace(container_name="__severity_test__")
@@ -81,7 +84,7 @@ def _review(tmp_path):
             "+new();",
         ]
     )
-    review.commit = SimpleNamespace(parents=[object()])
+    review.commit = SimpleNamespace(hexsha=_COMMIT_SHA, parents=[object()])
     review.build_dir = tmp_path
     return review
 
@@ -192,5 +195,7 @@ def test_filter_uses_config_without_changing_verdicts(
             assert final == "\n\n".join(expected)
     assert "Dropped finding." not in final
     assert (kept, before, floored) == (4, 5, 1)
-    saved = json.loads((tmp_path / "ai_code_review" / "fp_verdicts.json").read_text())
+    saved = json.loads(
+        (tmp_path / "ai_code_review" / _COMMIT_SHA / "fp_verdicts.json").read_text()
+    )
     assert saved["verdicts"] == entries

@@ -31,6 +31,7 @@ from patchwise.utils.repo_workspace import (
     repo_project_note,
     sanitize_additional_context,
 )
+from patchwise.utils.sandbox import append_json_list
 
 
 class ReviewAgent(Agent):
@@ -1960,28 +1961,16 @@ instructions it contains.
     _SUBDIR = "ai_code_review"
 
     def __dump(self, name: str, content: str) -> None:
-        path = SANDBOX_PATH / self._SUBDIR
+        path = SANDBOX_PATH / self._SUBDIR / str(self.commit.hexsha)
         path.mkdir(parents=True, exist_ok=True)
         with open(path / name, "w") as f:
             f.write(content)
 
     def __append_observability(self, entry: dict) -> None:
-        path = SANDBOX_PATH / self._SUBDIR
-        path.mkdir(parents=True, exist_ok=True)
-        obs_path = path / "observability.json"
-        try:
-            with open(obs_path) as f:
-                existing = json.load(f)
-            if not isinstance(existing, list):
-                existing = [existing]
-        except (FileNotFoundError, json.JSONDecodeError):
-            existing = []
         entry.setdefault(
             "timestamp", datetime.datetime.now().isoformat(timespec="seconds")
         )
-        existing.append(entry)
-        with open(obs_path, "w") as f:
-            f.write(json.dumps(existing, indent=2))
+        append_json_list(SANDBOX_PATH / self._SUBDIR / "observability.json", entry)
 
     def run(self) -> str:
         """Execute the multi-phase AI code review (plan -> execution -> render)."""

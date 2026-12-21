@@ -35,6 +35,7 @@ from patchwise.patch_review.ai_review.ts_indexer import TsIndex
 from patchwise.ui import events
 from patchwise.utils.config import ModelConfig, parse_config
 from patchwise.utils.decorators import retry
+from patchwise.utils.sandbox import append_line_locked
 
 urllib3.disable_warnings()
 
@@ -1521,8 +1522,7 @@ workspace-relative paths, line numbers, and relevant excerpts.
         line = f"{ts} | task={label} | iter={iteration} | call={name}({args_json}) | ok={ok}\n"
         try:
             with _TOOL_LOG_LOCK:
-                with open(log_path, "a") as f:
-                    f.write(line)
+                append_line_locked(log_path, line)
         except Exception as e:
             self.logger.debug(f"Failed to write tool_calls.log: {e}")
 
@@ -1827,19 +1827,19 @@ workspace-relative paths, line numbers, and relevant excerpts.
         return {"ok": True}
 
     @staticmethod
-    def findings_path_for(label: str) -> Path:
-        """Sandbox path of the per-phase findings file for `label`, used by both
-        the record_finding tool and the review that reads the file back.
-
-        The label may originate from model-generated data (a plan's task id), so
-        the name is sanitized AND the resolved path is asserted to stay inside
-        SANDBOX_PATH — a defence-in-depth guard against `../`-style escapes."""
+    def _sandbox_file(prefix: str, label: str, suffix: str) -> Path:
+        """Per-process sandbox file for `label`, guarding against path escapes."""
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", label or "unit")
         base = Path(SANDBOX_PATH).resolve()
-        path = (base / f"findings_{safe}.md").resolve()
+        path = (base / f"{prefix}_{os.getpid()}_{safe}{suffix}").resolve()
         if path.parent != base:
-            raise ValueError(f"findings path escapes sandbox: {path}")
+            raise ValueError(f"{prefix} path escapes sandbox: {path}")
         return path
+
+    @classmethod
+    def findings_path_for(cls, label: str) -> Path:
+        """Per-process findings file for `label`."""
+        return cls._sandbox_file("findings", label, ".md")
 
     def _tool_record_finding(
         self, finding: str, location: str = "", dimension: str = ""
@@ -1865,30 +1865,15 @@ workspace-relative paths, line numbers, and relevant excerpts.
         )
         return {"ok": True, "recorded": location or dimension or "finding"}
 
-    @staticmethod
-    def verdicts_path_for(label: str) -> Path:
-        """Sandbox path of the per-phase verdicts file (JSONL) for `label`, used
-        by the false-positive filter's record_verdict tool and the review that
-        reads it back. Same sandbox-escape guard as findings_path_for."""
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", label or "unit")
-        base = Path(SANDBOX_PATH).resolve()
-        path = (base / f"verdicts_{safe}.jsonl").resolve()
-        if path.parent != base:
-            raise ValueError(f"verdicts path escapes sandbox: {path}")
-        return path
+    @classmethod
+    def verdicts_path_for(cls, label: str) -> Path:
+        """Per-process verdicts file (JSONL) for `label`."""
+        return cls._sandbox_file("verdicts", label, ".jsonl")
 
-    @staticmethod
-    def tasks_path_for(label: str) -> Path:
-        """Sandbox path of the per-phase checklist file (JSONL) for `label`,
-        written by task_add/task_complete and read back by the review to check
-        whether every added task was completed. Same sandbox-escape guard as
-        findings_path_for."""
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", label or "unit")
-        base = Path(SANDBOX_PATH).resolve()
-        path = (base / f"tasks_{safe}.jsonl").resolve()
-        if path.parent != base:
-            raise ValueError(f"tasks path escapes sandbox: {path}")
-        return path
+    @classmethod
+    def tasks_path_for(cls, label: str) -> Path:
+        """Per-process checklist file (JSONL) for `label`."""
+        return cls._sandbox_file("tasks", label, ".jsonl")
 
     def _tool_task_add(self, id: str, description: str = "") -> dict:
         """Append one task-add event to the per-phase tasks file. Callable at

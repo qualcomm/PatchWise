@@ -9,7 +9,7 @@ from typing import Dict
 from patchwise import SANDBOX_PATH
 from patchwise.utils.config import CHOICES
 
-LOG_PATH = os.path.join(SANDBOX_PATH, f"{__name__.split('.')[0]}.log")
+LOG_PATH = os.path.join(SANDBOX_PATH, f"{__name__.split('.')[0]}-{os.getpid()}.log")
 
 # === Global logging config ===
 ENABLE_LOG_COLORS = True  # Set to False to disable colored logs in the stream handler
