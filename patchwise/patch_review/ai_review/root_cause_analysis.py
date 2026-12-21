@@ -49,11 +49,11 @@ from patchwise.docker import CONTAINERS_BUILT, DockerManager
 from patchwise.patch_review.ai_agent.agent import Agent
 from patchwise.patch_review.ai_review.review_prompts import (
     get_false_positive_guide,
-    get_subsystem_index,
     get_technical_patterns,
 )
 from patchwise.patch_review.ai_agent.tool_definitions import (
     NAVIGATION_TOOLS,
+    SUBSYSTEM_GUIDE_TOOLS,
 )
 from patchwise.ui import events
 from patchwise.utils.repo_workspace import (
@@ -105,9 +105,7 @@ class RootCauseAnalysis:
         "task_complete",
         "task_list",
     ]
-    MAINTAINER_TOOLS = _RCA_NAVIGATION_TOOLS + [
-        "get_subsystem_review_guide",
-    ]
+    MAINTAINER_TOOLS = _RCA_NAVIGATION_TOOLS + SUBSYSTEM_GUIDE_TOOLS
 
     # shared prompt fragments
 
@@ -286,17 +284,6 @@ Emit ONLY a fenced ```json object:
 Set `"verdict": "accept"` (and an empty `questions` list) to accept the answer.
 """
 
-    SUBSYSTEM_INDEX_BLOCK = """
-## Subsystem Review Guides
-
-The index below lists subsystem-specific review guides with their triggers
-(paths, symbols, function regexes). Match the implicated subsystem, files,
-and symbols against it and call `get_subsystem_review_guide(<file>)` to
-load each guide whose triggers fire, then use it to find a failure mode the
-analyst's answer may have missed. Load only the matching guides.
-
-"""
-
     MAINTAINER_USER_TEMPLATE = """
 Review this proposed root cause and fix for the crash. Find its weaknesses
 and put them to the analyst as grounded questions; or accept it.
@@ -432,8 +419,6 @@ site. Then end your turn with your final root cause, mechanism, and fix
             + self.TOOLS_BLOCK
             + self.MAINTAINER_INSTRUCTIONS
             + get_technical_patterns()
-            + self.SUBSYSTEM_INDEX_BLOCK
-            + get_subsystem_index()
             + get_false_positive_guide()
         )
 

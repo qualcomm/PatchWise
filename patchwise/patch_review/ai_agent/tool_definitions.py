@@ -15,8 +15,12 @@ text, so reach for the navigation tools when you want positions rather than
 prose.
 """
 
+from patchwise.patch_review.ai_review.review_prompts import list_subsystem_guides
+
 # Cap on the timeout bash_timeout may request, in seconds
 BASH_MAX_TIMEOUT = 1800
+
+_AVAILABLE_SUBSYSTEM_GUIDES = ", ".join(list_subsystem_guides())
 
 _NAME_PARAM = {
     "type": "object",
@@ -254,16 +258,55 @@ TOOLS = {
             },
         },
     },
-    "get_subsystem_review_guide": {
+    "search_subsystem_guides": {
         "type": "function",
         "function": {
-            "name": "get_subsystem_review_guide",
+            "name": "search_subsystem_guides",
             "description": (
-                "Load a subsystem-specific review guide by filename. Use the "
-                "Subsystem Review Guide Index in the system prompt to pick "
-                "guides whose triggers match the paths and symbols touched by "
-                "this patch. Returns {name, content}; the content is the full "
-                "guide to apply when reviewing."
+                "Search the kernel subsystem review guides for a symbol, "
+                "invariant, or topic using a case-insensitive multiline "
+                "Python regex. Returns matching {subsystem_file, line, "
+                "snippet} entries; read the relevant lines with "
+                "read_subsystem_guide. Optionally scope to specific guides "
+                "with subsystem_files. "
+                f"Available guides: {_AVAILABLE_SUBSYSTEM_GUIDES}."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Case-insensitive Python regular expression (`re`) "
+                            "to search guide contents for, e.g. a symbol, "
+                            "heading, or topic word."
+                        ),
+                    },
+                    "subsystem_files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional list of bare .md guide filenames to "
+                            "scope the search (e.g. ['drm.md', 'pm.md']). "
+                            "Omit to search all subsystem guides."
+                        ),
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    "read_subsystem_guide": {
+        "type": "function",
+        "function": {
+            "name": "read_subsystem_guide",
+            "description": (
+                "Read lines [start, end] of a subsystem review guide by "
+                "filename. Capped at 256 lines per call. Returns "
+                "{subsystem_file, start, end, total, content}: end < total "
+                "means more remains (call again with start = end + 1) and "
+                "end == total is end-of-file. Use search_subsystem_guides "
+                "first to locate the relevant section in large guides."
             ),
             "parameters": {
                 "type": "object",
@@ -271,8 +314,18 @@ TOOLS = {
                     "subsystem_file": {
                         "type": "string",
                         "description": (
-                            "The bare .md filename from the Subsystem Review "
-                            "Guide Index (e.g. 'networking-core.md', 'rcu.md'). "
+                            "Bare .md filename of the subsystem guide "
+                            "(e.g. 'networking-core.md', 'rcu.md')."
+                        ),
+                    },
+                    "start": {
+                        "type": "integer",
+                        "description": "1-based starting line (default 1).",
+                    },
+                    "end": {
+                        "type": "integer",
+                        "description": (
+                            "1-based ending line, inclusive (default start+255)."
                         ),
                     },
                 },
@@ -664,4 +717,9 @@ NAVIGATION_TOOLS = [
     "read_binding",
     "search_docs",
     "bash",
+]
+
+SUBSYSTEM_GUIDE_TOOLS = [
+    "search_subsystem_guides",
+    "read_subsystem_guide",
 ]
