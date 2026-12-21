@@ -63,6 +63,7 @@ from patchwise.utils.repo_workspace import (
     repo_project_note,
     sanitize_additional_context,
 )
+from patchwise.utils.sandbox import append_json_list
 
 _DOCKERFILES_PATH = PACKAGE_PATH / "dockerfiles"
 
@@ -692,28 +693,17 @@ site. Then end your turn with your final root cause, mechanism, and fix
     _SUBDIR = "rca"
 
     def _dump(self, name: str, content: str) -> None:
-        path = SANDBOX_PATH / self._SUBDIR
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", self.crashdump_dir.name or "dump")
+        path = SANDBOX_PATH / self._SUBDIR / f"{safe}-{os.getpid()}"
         path.mkdir(parents=True, exist_ok=True)
         with open(path / name, "w") as f:
             f.write(content)
 
     def _append_observability(self, entry: dict) -> None:
-        path = SANDBOX_PATH / self._SUBDIR
-        path.mkdir(parents=True, exist_ok=True)
-        obs_path = path / "observability.json"
-        try:
-            with open(obs_path) as f:
-                existing = json.load(f)
-            if not isinstance(existing, list):
-                existing = [existing]
-        except (FileNotFoundError, json.JSONDecodeError):
-            existing = []
         entry.setdefault(
             "timestamp", datetime.datetime.now().isoformat(timespec="seconds")
         )
-        existing.append(entry)
-        with open(obs_path, "w") as f:
-            f.write(json.dumps(existing, indent=2))
+        append_json_list(SANDBOX_PATH / self._SUBDIR / "observability.json", entry)
 
     @staticmethod
     def _oneline(text: Any, limit: int) -> str:

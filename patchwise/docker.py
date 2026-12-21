@@ -21,7 +21,7 @@ from typing import Any, Iterator, Literal, Optional, Union
 
 import docker
 import requests
-from docker.errors import DockerException, NotFound
+from docker.errors import APIError, DockerException, NotFound
 from docker.models.containers import Container
 from docker.utils.socket import STDERR, STDOUT, frames_iter
 from git import Repo
@@ -510,17 +510,10 @@ class DockerManager:
                 )
             time.sleep(1)
 
-    def _ensure_ts_cache_service(self) -> None:
-        if DockerManager.ts_cache_initialized:
-            return
+    def _create_or_get_ts_cache(self) -> Container:
+        host, port = redis_address()
         try:
-            container = self.client.containers.get(self._ts_cache_container)
-            container.reload()
-            if container.status != "running":
-                container.start()
-        except NotFound:
-            host, port = redis_address()
-            container = self.client.containers.run(
+            return self.client.containers.run(
                 "redis:alpine",
                 [
                     "redis-server",
@@ -538,6 +531,26 @@ class DockerManager:
                 ports={f"{self._ts_cache_container_port}/tcp": (host, port)},
                 volumes=self._mount(self._ts_cache_volume, "/data:rw"),
             )
+        except APIError as error:
+            if error.status_code != 409:
+                raise
+            # Another parallel patchwise process created the singleton first.
+            container = self.client.containers.get(self._ts_cache_container)
+            container.reload()
+            if container.status != "running":
+                container.start()
+            return container
+
+    def _ensure_ts_cache_service(self) -> None:
+        if DockerManager.ts_cache_initialized:
+            return
+        try:
+            container = self.client.containers.get(self._ts_cache_container)
+            container.reload()
+            if container.status != "running":
+                container.start()
+        except NotFound:
+            container = self._create_or_get_ts_cache()
         self._wait_ts_cache_ready(container)
         self.logger.debug("ts-cache container %s started.", self._ts_cache_container)
         DockerManager.ts_cache_initialized = True
