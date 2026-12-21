@@ -209,6 +209,19 @@ def get_commits(repo: Repo, commits: list[str]) -> list[Commit]:
         return [repo.commit(ref) for ref in commits]
 
 
+def _local_series_context(repo: Repo, commit: Commit) -> str:
+    """When reviewing an ancestor of the pre-reset HEAD, report HEAD as the
+    final commit in the series so later patches can be inspected with git."""
+    head = repo.head.commit
+    if commit.hexsha == head.hexsha or not repo.is_ancestor(commit, head):
+        return ""
+    return (
+        "## Patch Series\n\n"
+        f"The final commit in this series (HEAD before resetting to the commit "
+        f"under review) is `{head.hexsha}` ({head.summary})."
+    )
+
+
 def run_local_mode(args: argparse.Namespace) -> None:
     reviews = get_selected_reviews_from_args(args)
 
@@ -223,11 +236,16 @@ def run_local_mode(args: argparse.Namespace) -> None:
     for commit in commits:
         logger.info(f"Reviewing commit {commit.hexsha}...")
 
+        series_context = _local_series_context(repo, commit)
+        additional_context = "\n\n".join(
+            part for part in (args.additional_context, series_context) if part
+        )
+
         results = review_commit(
             reviews,
             commit,
             args.repo_path,
-            additional_context=args.additional_context,
+            additional_context=additional_context,
             commit_dir=args.commit_dir,
         )
 
