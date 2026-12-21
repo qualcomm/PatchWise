@@ -102,7 +102,9 @@ Code-navigation tools (all paths kernel-relative, e.g. `drivers/mtd/nand/raw/qco
 - `read_subsystem_guide(subsystem_file, start?, end?)`
 - `read_file(path, start?, end?)`
 
-Use the file paths from tool results as `file=` hints to disambiguate symbols. Prefer several targeted calls over guessing.
+Use the file paths from tool results as `file=` hints to disambiguate symbols.
+Prefer several targeted calls over guessing; multiple read/navigation calls in
+one turn run in parallel.
 
 `bash(command, cwd?)` runs a one-shot shell command in the kernel tree (fresh
 exec each call — chain steps with `&&`; `cwd` defaults to the kernel root).
@@ -699,23 +701,38 @@ everything else the patch affects. The issues a patch introduces can lie
 anywhere in the kernel, in the diff or in the code it affects, under any kernel
 configuration. Every question you raise during the review carries the same
 weight as the planner's areas: pursue it to its end in the code it reaches.
-Hold the code the patch affects to the same standard as the diff.
-
-## Planner's survey
+Hold the code the patch affects to the same standard as the diff. Be curious
+about how things actually work: explore the codebase and relevant subsystems to
+genuinely understand them, uncovering invariants, conventions, and unspoken rules
+that the patch interacts with or must uphold.
 """
 
     EXECUTION_METHOD_BLOCK = """
 ## References and reporting
 
-Consult the relevant subsystem review guides when a subsystem invariant is
-relevant. Read kernel `Documentation/` sections when a contract is relevant.
-Ground each issue in a concrete execution path through the real code: the actual
-implementation behind every behaviour the issue relies on.
+Read kernel `Documentation/` sections and consult the relevant subsystem review
+guides when a contract or subsystem invariant is relevant. Ground each issue in
+the real code: cite the actual definitions, helpers, and execution paths behind
+every behaviour your claim relies on.
 
-Report every issue you can ground in the code by calling `record_finding(location,
-finding)` as you confirm it. Where a fix is clear, include it in the finding
-as a short code snippet. Record findings as you go rather than saving them all
-for a final message.
+Grounding applies as far as the tree reaches, not to external behaviour you
+cannot inspect. When an issue crosses an out-of-tree boundary (hardware,
+firmware, external peers, or undocumented specs), separate the two cases by
+what the code itself shows:
+- If nothing in the code or documentation contradicts a value or sequence —
+  only an external spec could say whether it is right — do not guess and do
+  not report it.
+- If the code itself shows a concrete mismatch, misuse, or unexplained break
+  from its own definitions or surrounding paths, report what the code actually
+  does and state what depends on the external spec. Doubt goes toward
+  reporting: the downstream filter and the author can verify intentional
+  quirks, whereas anything you withhold is silently lost.
+
+Call `record_finding(location, finding)` as you establish each grounded issue,
+without self-filtering by perceived severity or likelihood; the downstream
+filter judges each finding and drops out-of-scope items. Where a fix is clear,
+include it in the finding as a short code snippet. Record findings as you go
+rather than saving them all for a final message.
 
 Read the result of each `record_finding` call:
 - keep: continue reviewing. Do not record the finding again. Its reason may
@@ -743,14 +760,57 @@ reviewed everything the patch affects.
         # The filter's verdict entry for every recorded finding, in order.
         self.verdicts: List[Dict[str, Any]] = []
 
+    def __subagent_guidance_block(self) -> str:
+        if "agent" not in self._allowed_tools:
+            return ""
+        sub_tools = ", ".join(
+            f"`{TOOLS[k]['function']['name']}`" for k in Subagent.SUBAGENT_TOOLS
+        )
+        excluded = [
+            f"`{TOOLS[k]['function']['name']}`"
+            for k in self._allowed_tools
+            if k not in Subagent.SUBAGENT_TOOLS
+        ]
+        excluded_str = ", ".join(excluded)
+
+        if self._max_parallel_subagents == 1:
+            concurrency_line = (
+                "Multiple `agent()` calls in one turn run sequentially "
+                "(concurrency is 1) and all finish before your next turn."
+            )
+        else:
+            concurrency_line = (
+                "Multiple `agent()` calls in one turn run in parallel "
+                f"(up to {self._max_parallel_subagents} at a time) and all finish "
+                "before your next turn."
+            )
+        return (
+            "\n## Subagents (`agent`)\n\n"
+            "Each `agent(description, prompt)` call launches a fresh, read-only "
+            "subagent that returns a structured `Answer` / `Evidence` reply.\n\n"
+            f"- **Tools**: {sub_tools} (read-only). No {excluded_str}, or file "
+            "writes.\n"
+            "- **Context**: sees the patch under review, additional context, "
+            "workspace layout note, and your `prompt`. Sees none of your "
+            "conversation history, prior tool results, or recorded findings — "
+            "and you see only its final reply.\n"
+            f"- **Concurrency**: {concurrency_line}\n"
+        )
+
     def __execution_system_prompt(self, task: Dict[str, Any]) -> tuple[str, ...]:
-        assignment = f"{task.get('prose', '(unspecified)')}\n"
+        assignment = f"""
+## Planner's survey
+
+{task.get('prose', '(unspecified)')}
+"""
+
         return (
             self._system_prompt_header(),
             self.ctx_block,
             self._static_guides(),
             self.NAV_TOOLS_BLOCK
             + self._tool_access_block(self._allowed_tools)
+            + self.__subagent_guidance_block()
             + self.EXECUTION_INSTRUCTIONS
             + self.EXECUTION_METHOD_BLOCK
             + assignment,
