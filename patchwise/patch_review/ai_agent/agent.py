@@ -24,11 +24,12 @@ from patchwise.docker import DockerManager
 from patchwise.patch_review.ai_agent.tool_definitions import (
     BASH_MAX_TIMEOUT,
     NAVIGATION_TOOLS,
+    SUBSYSTEM_GUIDE_TOOLS,
     TOOLS,
 )
 from patchwise.patch_review.ai_review.review_prompts import (
-    SUBSYSTEM_REVIEW_PROMPTS_PATH,
     _load_subsystem_guide,
+    list_subsystem_guides,
 )
 from patchwise.patch_review.ai_review.ts_cache import TsCache
 from patchwise.patch_review.ai_review.ts_indexer import TsIndex
@@ -106,9 +107,9 @@ class Agent:
         {"record_finding", "record_verdict", "write_file_str"}
     )
     SUBAGENT_ITER_CAP: int = 25
-    _READONLY_SUBAGENT_TOOLS: frozenset[str] = frozenset(NAVIGATION_TOOLS) | {
-        "bash_timeout"
-    }
+    _READONLY_SUBAGENT_TOOLS: frozenset[str] = (
+        frozenset(NAVIGATION_TOOLS) | frozenset(SUBSYSTEM_GUIDE_TOOLS) | {"bash_timeout"}
+    )
     SUBAGENT_INSTRUCTIONS = """
 # Read-Only Investigation Subagent
 
@@ -1466,18 +1467,79 @@ workspace-relative paths, line numbers, and relevant excerpts.
             "truncated": len(hits) > 50,
         }
 
-    def _tool_get_subsystem_review_guide(self, subsystem_file: str) -> Dict[str, Any]:
-        """Load a subsystem review guide from thirdparty/review-prompts/kernel/subsystem/."""
-        available = sorted(p.name for p in SUBSYSTEM_REVIEW_PROMPTS_PATH.glob("*.md"))
+    def _tool_search_subsystem_guides(
+        self, query: str, subsystem_files: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """Search cached subsystem review guides with a case-insensitive Python regex."""
+        query = (query or "").strip()
+        if not query:
+            return {"ok": False, "error": "query must be a non-empty string"}
+        try:
+            pattern = re.compile(query, re.IGNORECASE | re.MULTILINE)
+        except re.error as e:
+            return {"ok": False, "error": f"invalid Python regex {query!r}: {e}"}
+
+        available = list_subsystem_guides()
+        available_set = set(available)
+        if subsystem_files:
+            unknown = [name for name in subsystem_files if name not in available_set]
+            if unknown:
+                avail_str = ", ".join(available)
+                return {
+                    "ok": False,
+                    "error": (
+                        f"unknown subsystem guide(s): {', '.join(unknown)}; "
+                        f"available: {avail_str}"
+                    ),
+                }
+            guides = tuple(dict.fromkeys(subsystem_files))
+        else:
+            guides = available
+
+        hits: List[Dict[str, Any]] = []
+        for name in guides:
+            content = _load_subsystem_guide(name)
+            if not content:
+                continue
+            matches = list(pattern.finditer(content))
+            if not matches:
+                continue
+            lines = content.splitlines()
+            line_no = 1
+            pos = 0
+            for match in matches:
+                start = match.start()
+                line_no += content.count("\n", pos, start)
+                pos = start
+                hits.append(
+                    {
+                        "subsystem_file": name,
+                        "line": line_no,
+                        "snippet": lines[line_no - 1].strip(),
+                    }
+                )
+        return {
+            "ok": True,
+            "result": hits,
+            "total": len(hits),
+        }
+
+    def _tool_read_subsystem_guide(
+        self,
+        subsystem_file: str,
+        start: int = 1,
+        end: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Read a line slice of a subsystem review guide."""
+        available = list_subsystem_guides()
         avail_str = ", ".join(available)
         safe_name = os.path.basename(subsystem_file)
         if safe_name != subsystem_file or not safe_name.endswith(".md"):
             return {
                 "ok": False,
                 "error": (
-                    f"subsystem_file must be a bare .md filename from the "
-                    f"Subsystem Review Guide Index (got {subsystem_file!r}); "
-                    f"available: {avail_str}"
+                    f"subsystem_file must be a bare .md filename "
+                    f"(got {subsystem_file!r}); available: {avail_str}"
                 ),
             }
         content = _load_subsystem_guide(safe_name)
@@ -1493,9 +1555,22 @@ workspace-relative paths, line numbers, and relevant excerpts.
                     f"available: {avail_str}"
                 ),
             }
+        lines = content.splitlines(keepends=True)
+        total_lines = len(lines)
+        start_1 = max(1, start)
+        cap_end = start_1 + self._READ_MAX_LINES - 1
+        request_end = end if end is not None else cap_end
+        effective_end = min(request_end, cap_end, total_lines)
+        sliced = "".join(lines[start_1 - 1 : effective_end])
         return {
             "ok": True,
-            "result": {"name": safe_name, "content": content},
+            "result": {
+                "subsystem_file": safe_name,
+                "start": start_1,
+                "end": effective_end,
+                "total": total_lines,
+                "content": sliced,
+            },
         }
 
     def _log_tool_call(self, name: str, args: dict, result: dict) -> None:
@@ -2075,7 +2150,8 @@ workspace-relative paths, line numbers, and relevant excerpts.
             "read_doc": self._tool_read_doc,
             "read_binding": self._tool_read_binding,
             "search_docs": self._tool_search_docs,
-            "get_subsystem_review_guide": self._tool_get_subsystem_review_guide,
+            "search_subsystem_guides": self._tool_search_subsystem_guides,
+            "read_subsystem_guide": self._tool_read_subsystem_guide,
             "bash": self._tool_bash,
             "bash_timeout": self._tool_bash_timeout,
             "run_checkpatch": self._tool_run_checkpatch,

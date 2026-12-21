@@ -1,28 +1,39 @@
 # Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Loaders for the kernel review prompts under thirdparty/review-prompts."""
+"""Loaders for kernel review prompts."""
 
 import os
 from functools import cache
 from pathlib import Path
 from typing import Optional
 
-REVIEW_PROMPTS_PATH = (
-    Path(__file__).resolve().parents[3] / "thirdparty" / "review-prompts"
-)
+AI_REVIEW_DIR = Path(__file__).resolve().parent
+REVIEW_PROMPTS_PATH = AI_REVIEW_DIR.parents[2] / "thirdparty" / "review-prompts"
 KERNEL_REVIEW_PROMPTS_PATH = REVIEW_PROMPTS_PATH / "kernel"
 SUBSYSTEM_REVIEW_PROMPTS_PATH = KERNEL_REVIEW_PROMPTS_PATH / "subsystem"
+_NON_GUIDE_FILES = frozenset({"subsystem.md", "subsystem-template.md"})
+
+
+@cache
+def list_subsystem_guides() -> tuple[str, ...]:
+    """Return the sorted bare .md filenames of all subsystem review guides."""
+    return tuple(
+        sorted(
+            p.name
+            for p in SUBSYSTEM_REVIEW_PROMPTS_PATH.glob("*.md")
+            if p.name not in _NON_GUIDE_FILES
+        )
+    )
 
 
 @cache
 def _load_subsystem_guide(safe_name: str) -> Optional[str]:
-    """Read a subsystem guide's content, cached for the process lifetime.
-
-    The guides are immutable on disk, so the first read serves every later
-    call across reviews, phases, and critic rounds (the critic re-fetches the
-    same guide each round). Returns None when the guide does not exist.
-    """
-    if os.path.basename(safe_name) != safe_name or not safe_name.endswith(".md"):
+    """Read a subsystem guide's content, cached for the process lifetime."""
+    if (
+        os.path.basename(safe_name) != safe_name
+        or not safe_name.endswith(".md")
+        or safe_name in _NON_GUIDE_FILES
+    ):
         return None
     try:
         with open(SUBSYSTEM_REVIEW_PROMPTS_PATH / safe_name, "r") as f:

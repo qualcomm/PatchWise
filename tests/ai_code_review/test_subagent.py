@@ -16,7 +16,11 @@ from rich.console import Console
 
 from patchwise.docker import DockerExecResult, DockerManager, ReadOnlyDockerManager
 from patchwise.patch_review.ai_agent.agent import Agent
-from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS, TOOLS
+from patchwise.patch_review.ai_agent.tool_definitions import (
+    NAVIGATION_TOOLS,
+    SUBSYSTEM_GUIDE_TOOLS,
+    TOOLS,
+)
 from patchwise.patch_review.ai_review.ai_code_review import (
     AiCodeReview,
     FpFilter,
@@ -368,7 +372,7 @@ def test_reviewer_subagent_is_readonly_prefix_cached_and_blocks_nested_agent(
     assert [t["function"]["name"] for t in sub.get_tools()] == [
         TOOLS[k]["function"]["name"] for k in ReviewAgent.REVIEW_TOOLS
     ]
-    assert list(sub._allowed_tools) == NAVIGATION_TOOLS
+    assert list(sub._allowed_tools) == NAVIGATION_TOOLS + SUBSYSTEM_GUIDE_TOOLS
     # Common system prompt prefix matches Reviewer's header and ctx_block byte-for-byte.
     sys_blocks = seen_calls[0]["messages"][0]["content"]
     assert sys_blocks[0]["text"] == reviewer._system_prompt_header()

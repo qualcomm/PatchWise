@@ -1192,28 +1192,71 @@ def test_bash_composes_a_pipeline(review: AiCodeReview) -> None:
 
 
 # ---------------------------------------------------------------------------
-# get_subsystem_review_guide (process-lifetime cache)
+# subsystem review guide tools (cached sliced read + regex search)
 # ---------------------------------------------------------------------------
 
 
-def test_get_subsystem_review_guide_is_cached(review: AiCodeReview) -> None:
-    """The guide is read from disk once and served from cache thereafter."""
+def test_read_subsystem_guide_caches_and_slices(review: AiCodeReview) -> None:
+    """Guides are cached on disk read, sliced by start/end, and reject non-guides."""
     from patchwise.patch_review.ai_review.review_prompts import _load_subsystem_guide
 
     _load_subsystem_guide.cache_clear()
     first = review.agent.dispatch_tool(
-        "get_subsystem_review_guide", {"subsystem_file": "alignment.md"}
+        "read_subsystem_guide",
+        {"subsystem_file": "alignment.md", "start": 1, "end": 5},
     )
     assert first.get("ok"), f"tool returned not-ok: {first}"
-    assert first["result"]["content"].strip(), "expected non-empty guide content"
-    # A second fetch of the same guide is a cache hit, not a re-read.
+    res = first["result"]
+    assert res["subsystem_file"] == "alignment.md"
+    assert res["start"] == 1
+    assert res["end"] == 5
+    assert res["total"] > 5
+    assert len(res["content"].splitlines()) == 5
+
+    # A second read of the same guide is served from the process-lifetime cache.
     second = review.agent.dispatch_tool(
-        "get_subsystem_review_guide", {"subsystem_file": "alignment.md"}
+        "read_subsystem_guide",
+        {"subsystem_file": "alignment.md", "start": 6, "end": 10},
     )
-    assert second["result"]["content"] == first["result"]["content"]
+    assert second.get("ok")
+    assert second["result"]["start"] == 6
     info = _load_subsystem_guide.cache_info()
     assert info.misses == 1, f"expected one disk read, got {info}"
     assert info.hits >= 1, f"expected a cache hit, got {info}"
+
+    # Template and index files are not subsystem review guides.
+    rejected = review.agent.dispatch_tool(
+        "read_subsystem_guide", {"subsystem_file": "subsystem-template.md"}
+    )
+    assert rejected["ok"] is False
+
+
+def test_search_subsystem_guides_matches_and_scopes(review: AiCodeReview) -> None:
+    """Regex search finds guide lines across all guides or scoped to specific files."""
+    from patchwise.patch_review.ai_agent.tool_definitions import TOOLS
+    from patchwise.patch_review.ai_review.review_prompts import list_subsystem_guides
+
+    desc = TOOLS["search_subsystem_guides"]["function"]["description"]
+    for name in list_subsystem_guides():
+        assert name in desc
+
+    scoped = review.agent.dispatch_tool(
+        "search_subsystem_guides",
+        {"query": r"^##\s+", "subsystem_files": ["alignment.md"]},
+    )
+    assert scoped.get("ok"), f"tool returned not-ok: {scoped}"
+    assert scoped["total"] == len(scoped["result"]) > 0
+    assert all(h["subsystem_file"] == "alignment.md" for h in scoped["result"])
+    assert all(h["line"] >= 1 and h["snippet"].startswith("## ") for h in scoped["result"])
+
+    # Invalid Python regex and unknown guide filenames fail loudly.
+    bad_re = review.agent.dispatch_tool("search_subsystem_guides", {"query": "[unclosed"})
+    assert bad_re["ok"] is False
+    bad_file = review.agent.dispatch_tool(
+        "search_subsystem_guides",
+        {"query": "alignment", "subsystem_files": ["does-not-exist.md"]},
+    )
+    assert bad_file["ok"] is False
 
 
 # ---------------------------------------------------------------------------

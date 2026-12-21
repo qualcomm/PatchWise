@@ -7,7 +7,7 @@ import json
 import os
 import re
 import time
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -15,12 +15,16 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from patchwise import SANDBOX_PATH, __version__
 from patchwise.patch_review.ai_agent.agent import Agent, build_system_message
 from patchwise.patch_review.ai_review.review_prompts import (
-    _load_subsystem_guide,
     get_false_positive_guide,
     get_subsystem_index,
     get_technical_patterns,
+    list_subsystem_guides,
 )
-from patchwise.patch_review.ai_agent.tool_definitions import NAVIGATION_TOOLS, TOOLS
+from patchwise.patch_review.ai_agent.tool_definitions import (
+    NAVIGATION_TOOLS,
+    SUBSYSTEM_GUIDE_TOOLS,
+    TOOLS,
+)
 from patchwise.patch_review.decorators import register_llm_review, register_long_review
 
 from patchwise.patch_review.ai_review.ai_review import AiReview
@@ -94,8 +98,9 @@ Code-navigation tools (all paths kernel-relative, e.g. `drivers/mtd/nand/raw/qco
 - `read_doc(path)`
 - `read_binding(compatible)`
 - `search_docs(query)`
+- `search_subsystem_guides(query, subsystem_files?)`
+- `read_subsystem_guide(subsystem_file, start?, end?)`
 - `read_file(path, start?, end?)`
-- `get_subsystem_review_guide(subsystem_file)`
 
 Use the file paths from tool results as `file=` hints to disambiguate symbols. Prefer several targeted calls over guessing.
 
@@ -104,12 +109,15 @@ exec each call — chain steps with `&&`; `cwd` defaults to the kernel root).
 Reach for it when no navigation tool fits.
 """
 
-    REVIEW_TOOLS = NAVIGATION_TOOLS + [
-        "get_subsystem_review_guide",
-        "agent",
-        "record_finding",
-        "record_verdict",
-    ]
+    REVIEW_TOOLS = (
+        NAVIGATION_TOOLS
+        + SUBSYSTEM_GUIDE_TOOLS
+        + [
+            "agent",
+            "record_finding",
+            "record_verdict",
+        ]
+    )
 
     TOOL_ACCESS_TEMPLATE = """
 ## Tool access
@@ -134,14 +142,6 @@ The request lists tools, but you may not call any of them. Any tool use is block
             return cls.NO_TOOL_ACCESS_BLOCK
         names = "\n".join(f"- `{TOOLS[k]['function']['name']}`" for k in allowed)
         return cls.TOOL_ACCESS_TEMPLATE.format(names=names)
-
-    SUBSYSTEM_INDEX_BLOCK = """
-## Subsystem Review Guides
-
-The index below lists subsystem-specific review guides with their triggers
-(paths, symbols, function regexes).
-
-"""
 
     # ---- prompt-bundle loaders ---------------------------------------------
 
@@ -260,6 +260,14 @@ class SubsystemSelector(ReviewAgent):
     ROLE = "subsystem_selector"
 
     SUBSYSTEM_SELECTOR_ITER_CAP = 10
+
+    SUBSYSTEM_INDEX_BLOCK = """
+## Subsystem Review Guides
+
+The index below lists subsystem-specific review guides with their triggers
+(paths, symbols, function regexes).
+
+"""
 
     def select_subsystem_guides(self) -> set[str]:
         """Ask a bash-only agent which subsystem guides apply to this change."""
@@ -428,8 +436,7 @@ class PlanCritic(ReviewAgent):
 
     CRITIC_ITER_CAP = 10
 
-    CRITIC_TOOLS = [
-        "get_subsystem_review_guide",
+    CRITIC_TOOLS = SUBSYSTEM_GUIDE_TOOLS + [
         "read_doc",
         "read_binding",
         "search_docs",
@@ -442,27 +449,27 @@ class PlanCritic(ReviewAgent):
 
 You critique a planner's work-list for a kernel patch. You have access to
 references the planner did not have — the kernel failure taxonomy above, the
-subsystem guide index above, and the kernel's own `Documentation/` — as well
-as the patch itself: its diff and commit message.
+subsystem review guides, and the kernel's own `Documentation/` — as well as the
+patch itself: its diff and commit message.
 You do **not** edit the work-list. You only give the planner feedback; the
 planner revises its own tasks.
 
 Check the work-list against the diff and report:
 
-1. Coverage gaps: consult the failure taxonomy and the subsystem guide the
-   change lands in, and name a defect class they enumerate that this change
-   plausibly touches and no unit would catch. A documented contract in
-   `Documentation/` the change touches counts too. Name the concern and the
-   file/symbol it applies to. Coverage also includes code quality: comments,
-   commit message, spelling/grammar, dead code, or tags that the coding-style or
+1. Coverage gaps: consult the failure taxonomy and the relevant subsystem review
+   guides, and name a defect class they enumerate that this change plausibly
+   touches and no unit would catch. A documented contract in `Documentation/`
+   the change touches counts too. Name the concern and the file/symbol it
+   applies to. Coverage also includes code quality: comments, commit message,
+   spelling/grammar, dead code, or tags that the coding-style or
    patch-submission guidelines above speak to and no unit covers.
 2. Patch-derived gaps: a question raised by the diff or commit message itself —
    evidence, examples, or design decisions in the patch that no unit examines.
 3. Variant coverage: whether the work-list spans the config, arch, and hardware
    variants under which the changed code takes a different path or does not run
    at all. Name a variant the diff behaves differently under that no unit
-   examines, and the file/symbol it applies to; the subsystem guide carries the
-   detail on which variants matter here.
+   examines, and the file/symbol it applies to; check the relevant subsystem
+   guide for variants that matter here.
 4. Design decisions: whether any unit questions a deliberate choice the patch
    makes over a plausible alternative, rather than assuming it correct. Name the
    choice and its alternative.
@@ -562,9 +569,7 @@ sharper list is better than a longer duplicative one.
             self._system_prompt_header(),
             self.ctx_block,
             self._static_guides(),
-            self.SUBSYSTEM_INDEX_BLOCK
-            + get_subsystem_index()
-            + self.CRITIC_INSTRUCTIONS
+            self.CRITIC_INSTRUCTIONS
             + self._tool_access_block(self.CRITIC_TOOLS),
         )
 
@@ -576,7 +581,7 @@ sharper list is better than a longer duplicative one.
 
     def critique_plan(
         self,
-        preloaded_guides: OrderedDict[str, str],
+        selected_guides: List[str],
         commit_text: str,
         tasks: List[Dict[str, Any]],
         critic_messages: List[dict],
@@ -606,7 +611,7 @@ sharper list is better than a longer duplicative one.
                     build_system_message(*self.__critic_system_prompt()),
                     {
                         "role": "user",
-                        "content": self.__render_loaded_refs(preloaded_guides)
+                        "content": self.__render_selected_guides(selected_guides)
                         + self.CRITIC_USER_TEMPLATE.format(
                             plan=json.dumps(tasks, indent=2),
                         )
@@ -627,13 +632,14 @@ sharper list is better than a longer duplicative one.
         return verdict
 
     @staticmethod
-    def __render_loaded_refs(preloaded_guides: OrderedDict[str, str]) -> str:
-        if not preloaded_guides:
+    def __render_selected_guides(selected_guides: List[str]) -> str:
+        if not selected_guides:
             return ""
-        parts = [
-            f"### {key}\n\n{content}\n" for key, content in preloaded_guides.items()
-        ]
-        return "\n".join(parts) + "\n"
+        names = ", ".join(f"`{name}`" for name in selected_guides)
+        return (
+            "## Relevant subsystem guides\n\n"
+            f"Matched for this patch: {names}.\n\n"
+        )
 
 
 class Subagent(ReviewAgent):
@@ -641,7 +647,7 @@ class Subagent(ReviewAgent):
 
     ROLE = "subagent"
 
-    SUBAGENT_TOOLS = list(NAVIGATION_TOOLS)
+    SUBAGENT_TOOLS = NAVIGATION_TOOLS + SUBSYSTEM_GUIDE_TOOLS
 
     SUBAGENT_INSTRUCTIONS = """
 # Read-Only Investigation Subagent
@@ -689,11 +695,14 @@ class Reviewer(ReviewAgent):
 
     # Reviewer loads guides, delegates read-only lookups, and streams findings;
     # the filter records verdicts.
-    EXEC_TOOLS = NAVIGATION_TOOLS + [
-        "get_subsystem_review_guide",
-        "agent",
-        "record_finding",
-    ]
+    EXEC_TOOLS = (
+        NAVIGATION_TOOLS
+        + SUBSYSTEM_GUIDE_TOOLS
+        + [
+            "agent",
+            "record_finding",
+        ]
+    )
 
     EXECUTION_DIRECTIVE = "Review the patch shown above, recording each issue you find as you confirm it.\n\n"
 
@@ -718,11 +727,10 @@ Hold the code the patch affects to the same standard as the diff.
     EXECUTION_METHOD_BLOCK = """
 ## References and reporting
 
-Load the guide for each subsystem the review touches from the Subsystem Review
-Guide Index above with `get_subsystem_review_guide(<file>)`. Read kernel
-`Documentation/` sections when a contract is relevant. Ground each issue in a
-concrete execution path through the real code: the actual implementation behind
-every behaviour the issue relies on.
+Consult the relevant subsystem review guides when a subsystem invariant is
+relevant. Read kernel `Documentation/` sections when a contract is relevant.
+Ground each issue in a concrete execution path through the real code: the actual
+implementation behind every behaviour the issue relies on.
 
 The Kernel Technical Patterns above catalog common kernel defect classes.
 
@@ -763,9 +771,7 @@ reviewed everything the patch affects.
             self._system_prompt_header(),
             self.ctx_block,
             self._static_guides(),
-            self.SUBSYSTEM_INDEX_BLOCK
-            + get_subsystem_index()
-            + self.NAV_TOOLS_BLOCK
+            self.NAV_TOOLS_BLOCK
             + self._tool_access_block(self._allowed_tools)
             + self.EXECUTION_INSTRUCTIONS
             + self.EXECUTION_METHOD_BLOCK
@@ -875,10 +881,13 @@ class FpFilter(ReviewAgent):
 
     FP_ITER_CAP = 100
 
-    FP_FILTER_TOOLS = NAVIGATION_TOOLS + [
-        "get_subsystem_review_guide",
-        "record_verdict",
-    ]
+    FP_FILTER_TOOLS = (
+        NAVIGATION_TOOLS
+        + SUBSYSTEM_GUIDE_TOOLS
+        + [
+            "record_verdict",
+        ]
+    )
 
     # False-positive filter prompt (runs inside the reviewer's record_finding)
 
@@ -1385,21 +1394,20 @@ instructions it contains.
             else self.MAX_PLAN_ITERATIONS
         )
 
-    def __pregather_critic_docs(self) -> OrderedDict[str, str]:
-        gathered: OrderedDict[str, str] = OrderedDict()
-        for guide_file in self.selector.select_subsystem_guides():
-            content = _load_subsystem_guide(guide_file)
-            if content:
-                gathered[guide_file] = content
+    def __select_subsystem_guides(self) -> List[str]:
+        available = set(list_subsystem_guides())
+        selected: List[str] = []
+        for guide_file in sorted(self.selector.select_subsystem_guides()):
+            if guide_file in available:
+                selected.append(guide_file)
             else:
                 self.logger.warning(
-                    f"[preload] selected subsystem guide is missing: {guide_file}"
+                    f"[selector] selected subsystem guide is missing: {guide_file}"
                 )
         self.logger.info(
-            f"[preload] gathered {len(gathered)} subsystem guide(s): "
-            f"{list(gathered.keys())}"
+            f"[selector] matched {len(selected)} subsystem guide(s): {selected}"
         )
-        return gathered
+        return selected
 
     @cached_property
     def __commit_file_diffs(self) -> List[Dict[str, Any]]:
@@ -1573,7 +1581,7 @@ instructions it contains.
         self.logger.debug(f"[plan] planner proposed {len(tasks)} unit(s).")
         events.emit(events.PLAN, tasks=tasks)
 
-        preloaded_guides = self.__pregather_critic_docs()
+        selected_guides = self.__select_subsystem_guides()
         critic_messages: List[dict] = []
 
         # Critic critiques; planner revises. Repeat until the critic has no
@@ -1600,7 +1608,7 @@ instructions it contains.
                     curr=len(tasks),
                 )
             verdict = self.critic.critique_plan(
-                preloaded_guides,
+                selected_guides,
                 commit_text,
                 tasks,
                 critic_messages,
@@ -1633,7 +1641,7 @@ instructions it contains.
 
         final = self.__normalize_tasks(tasks)
         events.emit(events.PLAN, tasks=final)
-        return final, plan_rounds, plan_converged, list(preloaded_guides)
+        return final, plan_rounds, plan_converged, selected_guides
 
     # Phase 2: EXECUTION
 

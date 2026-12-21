@@ -125,9 +125,9 @@ def _short_args(name: str, args: Dict[str, Any]) -> str:
         "path",
         "name",
         "symbol",
+        "query",
         "subsystem_file",
         "url",
-        "query",
     ):
         if args.get(key):
             return _oneline(str(args[key]))
