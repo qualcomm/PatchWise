@@ -1,6 +1,10 @@
 # Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: BSD-3-Clause
 
+import os
+import stat
+
+import pytest
 import yaml
 
 from patchwise.utils import config
@@ -25,7 +29,7 @@ def _patch_paths(monkeypatch, tmp_path):
     return default_path, user_path
 
 
-def test_update_user_config_seeds_from_defaults_on_first_write(monkeypatch, tmp_path):
+def test_update_user_config_creates_minimal_file_on_first_write(monkeypatch, tmp_path):
     default_path, user_path = _patch_paths(monkeypatch, tmp_path)
 
     assert not user_path.exists()
@@ -34,9 +38,8 @@ def test_update_user_config_seeds_from_defaults_on_first_write(monkeypatch, tmp_
 
     assert user_path.exists()
     written = yaml.safe_load(user_path.read_text())
-    assert written["log_level"] == "DEBUG"
-    # Everything else from the seeded default copy is preserved.
-    assert written["mail"]["imap"]["server"] == "imap.example.com"
+    # Only the edited key is written, nothing else is seeded.
+    assert written == {"log_level": "DEBUG"}
 
 
 def test_update_user_config_creates_nested_keys(monkeypatch, tmp_path):
@@ -45,8 +48,12 @@ def test_update_user_config_creates_nested_keys(monkeypatch, tmp_path):
     config.update_user_config(("mail", "imap", "ssl"), False)
 
     written = yaml.safe_load(user_path.read_text())
-    assert written["mail"]["imap"]["ssl"] is False
-    assert written["mail"]["imap"]["server"] == "imap.example.com"
+    # Only the edited nested key is written
+    assert written == {"mail": {"imap": {"ssl": False}}}
+    # The full merged config includes the default for server
+    merged = config.parse_config()
+    assert merged["mail"]["imap"]["ssl"] is False
+    assert merged["mail"]["imap"]["server"] == "imap.example.com"
 
 
 def test_update_user_config_leaves_unrelated_keys_untouched(monkeypatch, tmp_path):
@@ -56,9 +63,13 @@ def test_update_user_config_leaves_unrelated_keys_untouched(monkeypatch, tmp_pat
     config.update_user_config(("mail", "imap", "server"), "custom.example.com")
 
     written = yaml.safe_load(user_path.read_text())
+    # Only the edited keys are in the user file
     assert written["log_level"] == "DEBUG"
     assert written["mail"]["imap"]["server"] == "custom.example.com"
-    assert written["mail"]["imap"]["ssl"] is True
+    assert "ssl" not in written.get("mail", {}).get("imap", {})
+    # The full merged config includes the default for ssl
+    merged = config.parse_config()
+    assert merged["mail"]["imap"]["ssl"] is True
 
 
 def test_update_user_config_does_not_modify_default_config(monkeypatch, tmp_path):
@@ -68,6 +79,45 @@ def test_update_user_config_does_not_modify_default_config(monkeypatch, tmp_path
     config.update_user_config(("log_level",), "DEBUG")
 
     assert default_path.read_text() == original_default
+
+
+def test_update_user_config_replaces_file_atomically(monkeypatch, tmp_path):
+    _, user_path = _patch_paths(monkeypatch, tmp_path)
+    user_path.parent.mkdir(parents=True)
+    original = "# keep this file if saving fails\nmail:\n  password: secret\n"
+    user_path.write_text(original)
+
+    def fail_replace(source, destination):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(config.os, "replace", fail_replace)
+
+    with pytest.raises(OSError, match="replace failed"):
+        config.update_user_config(("log_level",), "DEBUG")
+
+    assert user_path.read_text() == original
+    assert list(user_path.parent.iterdir()) == [user_path]
+
+
+def test_update_user_config_preserves_existing_key_order(monkeypatch, tmp_path):
+    _, user_path = _patch_paths(monkeypatch, tmp_path)
+    user_path.parent.mkdir(parents=True)
+    user_path.write_text(
+        "# user-maintained settings\nz_first: 1\na_second: 2 # keep this note\n"
+    )
+
+    config.update_user_config(("a_second",), 3)
+
+    assert list(yaml.safe_load(user_path.read_text())) == ["z_first", "a_second"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_update_user_config_writes_private_file(monkeypatch, tmp_path):
+    _, user_path = _patch_paths(monkeypatch, tmp_path)
+
+    config.update_user_config(("mail", "password"), "secret")
+
+    assert stat.S_IMODE(user_path.stat().st_mode) == 0o600
 
 
 def test_parse_config_merges_user_overrides_over_defaults(monkeypatch, tmp_path):

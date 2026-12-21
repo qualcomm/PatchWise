@@ -1,8 +1,9 @@
 # Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 # SPDX-License-Identifier: BSD-3-Clause
 
-from platformdirs import user_config_dir
-from patchwise import PACKAGE_PATH
+import os
+import tempfile
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import (
     Any,
@@ -14,8 +15,11 @@ from typing import (
     Tuple,
     cast,
 )
-import shutil
+
 import yaml
+from platformdirs import user_config_dir
+
+from patchwise import PACKAGE_PATH
 
 CONFIG_DIR = Path(user_config_dir())
 DEFAULT_CONFIG_PATH = PACKAGE_PATH / "default_config.yaml"
@@ -298,38 +302,62 @@ def validate_config() -> None:
         raise ValueError("\n".join(errors))
 
 
+def _read_user_config_for_edit() -> MutableMapping[str, Any]:
+    if not USER_CONFIG_PATH.exists():
+        return {}
+
+    with open(USER_CONFIG_PATH, "r", encoding="utf-8") as file:
+        user_options = yaml.safe_load(file)
+
+    if user_options is None:
+        return {}
+    if not isinstance(user_options, MutableMapping):
+        raise ValueError(f"Config must be a dictionary, got {type(user_options)}")
+    return user_options
+
+
+def _write_user_config(user_options: MutableMapping[str, Any]) -> None:
+    """Atomically write user overrides."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(dir=CONFIG_DIR, suffix=".yaml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            yaml.safe_dump(user_options, file, sort_keys=False)
+        os.replace(temp_path, USER_CONFIG_PATH)
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
+
+
 def update_user_config(key_path: Sequence[str], value: Any) -> None:
     """
     Sets a single (possibly nested) key in user_config.yaml to ``value``, leaving every
     other key untouched. ``key_path`` is walked/created one level at a time, e.g.
     ``("mail", "imap", "ssl")``.
     """
-    if not USER_CONFIG_PATH.exists():
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy(DEFAULT_CONFIG_PATH, USER_CONFIG_PATH)
-
-    user_options = read_from_config(USER_CONFIG_PATH)
+    user_options = _read_user_config_for_edit()
 
     node = user_options
     for key in key_path[:-1]:
-        if not isinstance(node.get(key), dict):
-            node[key] = {}
-        node = node[key]
+        child = node.get(key)
+        if not isinstance(child, MutableMapping):
+            child = {}
+            node[key] = child
+        node = child
     node[key_path[-1]] = value
 
-    with open(USER_CONFIG_PATH, "w") as file:
-        yaml.dump(user_options, file)
+    _write_user_config(user_options)
 
 
-def _delete_at_path(tree: Dict[str, Any], key_path: Sequence[str]) -> None:
+def _delete_at_path(tree: MutableMapping[str, Any], key_path: Sequence[str]) -> None:
     if not key_path:
         tree.clear()
         return
     node = tree
     for key in key_path[:-1]:
-        if not isinstance(node.get(key), dict):
+        child = node.get(key)
+        if not isinstance(child, MutableMapping):
             return
-        node = node[key]
+        node = child
     node.pop(key_path[-1], None)
 
 
@@ -342,8 +370,6 @@ def reset_user_config(key_path: Sequence[str]) -> None:
     if not USER_CONFIG_PATH.exists():
         return
 
-    user_options = read_from_config(USER_CONFIG_PATH)
+    user_options = _read_user_config_for_edit()
     _delete_at_path(user_options, key_path)
-
-    with open(USER_CONFIG_PATH, "w") as file:
-        yaml.dump(user_options, file)
+    _write_user_config(user_options)
