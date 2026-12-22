@@ -1974,7 +1974,7 @@ wheels = [
 
 [[package]]
 name = "patchwise"
-version = "0.9.7"
+version = "0.9.8"
 source = { editable = "." }
 dependencies = [
     { name = "blessed" },
