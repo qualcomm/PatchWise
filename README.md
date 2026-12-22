@@ -390,9 +390,11 @@ Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filter
 
 > **Downstream (repo(1)-managed) kernels support `AiCodeReview` only.** This
 > covers workspaces like the Android Common Kernel (ACK). When `--repo-path`
-> is a `.repo` workspace root, PatchWise treats the tree as read-only — the
-> caller is responsible for syncing and checking out the change under review,
-> and PatchWise does not reset, clean, or take ownership of it. Running any
+> is a `.repo` workspace root, the caller is responsible for syncing and
+> checking out the change under review. PatchWise uses a writable container
+> overlay without resetting or changing the host tree. The container user adopts
+> the repo owner's UID and GID so builds can write to the overlay; build outputs
+> are discarded when the container is removed. Running any
 > other review (static analysis, etc.) against such a tree is undefined.
 > Standalone `.git` kernels (upstream) support the full set of reviews.
 >
