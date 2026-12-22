@@ -809,6 +809,35 @@ def test_read_file_errors(review: AiCodeReview, path: str, expected_error: str) 
     assert expected_error in (result.get("error") or "")
 
 
+@pytest.mark.parametrize(
+    "end,expected_content",
+    [(256, None), (451, "line\n"), (None, "line\n" * 50)],
+    ids=["reversed", "single-line", "open-ended"],
+)
+def test_read_file_rejects_reversed_range(tmp_path, end, expected_content):
+    from patchwise.patch_review.ai_agent.agent import Agent
+
+    agent = Agent.__new__(Agent)
+    agent.kernel_path = str(tmp_path)
+    agent.docker_manager = SimpleNamespace(
+        kernel_dir=Path("/kernel"), read_file=Mock(return_value="line\n" * 500)
+    )
+    agent._record_seen_files = Mock()
+    result = agent.dispatch_tool(
+        "read_file", {"path": "test.c", "start": 451, "end": end}
+    )
+
+    if expected_content is None:
+        assert result["ok"] is False
+        for detail in ("start", "end", "451", "256"):
+            assert detail in result["error"]
+        agent.docker_manager.read_file.assert_not_called()
+        agent._record_seen_files.assert_not_called()
+    else:
+        assert result["ok"] is True
+        assert result["result"]["content"] == expected_content
+
+
 def test_read_file_position_triple(review: AiCodeReview) -> None:
     """read_file reports start/end/total (lines start..end of total) and no
     longer ships the ambiguous `truncated` flag — end < total means more."""
