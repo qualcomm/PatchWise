@@ -14,7 +14,6 @@ from git import Repo
 from email.header import decode_header
 
 from patchwise import SANDBOX_PATH
-from patchwise.logger_setup import LOG_PATH
 from patchwise.mail_handler.ai_models import format_models_used
 from patchwise.mail_handler.config import DeprecatedList, MailConfig
 from patchwise.mail_handler.utils import (
@@ -423,6 +422,7 @@ def process_mail(
     criteria,
     reviews: set[str],
     config: MailConfig,
+    log_file: str,
     fix: bool = False,
 ):
     # The session may have been dropped while idle between watch cycles.
@@ -467,7 +467,7 @@ def process_mail(
                 f"An internal error occurred while reviewing this patch:\n\n{e}",
                 subject=f"[Patchwise {type(e).__name__}] {decode_single_header(msg['Subject'])}",
                 send_mode=0,
-                attachment=LOG_PATH,
+                attachment=log_file,
             )
             raise
 

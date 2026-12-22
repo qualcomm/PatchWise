@@ -213,7 +213,12 @@ def test_filtered_results_control_mail_reply(tmp_path, monkeypatch, mixed):
     )
 
     handler.process_mail(
-        client, [], {"Checkpatch"}, SimpleNamespace(deprecated_lists={}), fix=False
+        client,
+        [],
+        {"Checkpatch"},
+        SimpleNamespace(deprecated_lists={}),
+        log_file=str(tmp_path / "mail.log"),
+        fix=False,
     )
 
     assert client.send_response.call_count == int(mixed)
