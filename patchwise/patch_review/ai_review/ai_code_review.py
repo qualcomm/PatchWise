@@ -945,8 +945,10 @@ class FpFilter(ReviewAgent):
 A reviewer is reviewing the patch above. Each finding it records comes to you
 before its `record_finding` call returns, one finding at a time. Your verdict
 and reason are that call's result: the reviewer reads them before it moves on.
-You do **not** rewrite the finding. You only give the reviewer feedback; the
-reviewer revises its own finding.
+You do **not** rewrite the finding. The reviewer can revise its own finding
+only after a `revise` verdict. Once you keep a finding, the reviewer cannot
+change it. If a correction is needed, return `revise` and describe the change
+in `reason`; feedback attached to `keep` cannot amend the finding.
 
 Judge the finding and keep it by default. Drop a finding only as a proven
 false positive: read its cited code with `read_file` (or, for a historical
