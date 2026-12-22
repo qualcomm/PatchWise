@@ -16,6 +16,7 @@ from patchwise.patch_review.patch_review import PatchReview
 
 class AiReview(PatchReview):
 
+    mount_shared_build = False
     CODE_TOKEN_RATIO = 0.5
 
     def get_agents(self) -> Dict[str, str]:

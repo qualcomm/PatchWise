@@ -22,6 +22,8 @@ BUILD_DIR = SANDBOX_PATH / "build"
 
 
 class PatchReview(abc.ABC):
+    mount_shared_build = True
+
     @classmethod
     def get_logger(cls) -> logging.Logger:
         return logging.getLogger(f"{PACKAGE_NAME}.{cls.__name__.lower()}")
@@ -65,8 +67,8 @@ class PatchReview(abc.ABC):
             self.docker_manager.build_image(dockerfile_path)
             CONTAINERS_BUILT[container_name] = self.docker_manager
 
-        # Start container with shared volume
-        self.docker_manager.start_container()
+        # Start container, mounting the shared build volume only if needed
+        self.docker_manager.start_container(mount_shared_build=self.mount_shared_build)
 
         self.setup()
 
