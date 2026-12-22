@@ -13,7 +13,6 @@ import time
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Set, Union
 from urllib.parse import unquote, urlparse
-import httpx
 import litellm
 import urllib3
 
@@ -45,7 +44,7 @@ urllib3.disable_warnings()
 # the console, repeatedly, and corrupts the live dashboard.
 litellm.suppress_debug_info = True
 os.environ["OTEL_SDK_DISABLED"] = "true"
-litellm.client_session = httpx.Client(verify=False)
+litellm.ssl_verify = False
 
 DEFAULT_MODEL = "openai/responses/Pro"
 DEFAULT_API_BASE = "https://api.openai.com/v1"
