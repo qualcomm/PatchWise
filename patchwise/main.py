@@ -227,16 +227,19 @@ def run_local_mode(args: argparse.Namespace) -> None:
 
     # With --commit-dir, --repo-path is a broader workspace and the commit lives
     # in a subtree; resolve it so commit lookup uses the right repo.
-    from patchwise.utils.repo_workspace import resolve_git_tree
+    from patchwise.utils.repo_workspace import is_repo_managed, resolve_git_tree
 
     _, git_tree, _ = resolve_git_tree(args.repo_path, args.commit_dir)
     repo = Repo(str(git_tree))
     commits = get_commits(repo, args.commits)
+    repo_managed = is_repo_managed(args.repo_path)
 
     for commit in commits:
         logger.info(f"Reviewing commit {commit.hexsha}...")
 
-        series_context = _local_series_context(repo, commit)
+        series_context = (
+            "" if repo_managed else _local_series_context(repo, commit)
+        )
         additional_context = "\n\n".join(
             part for part in (args.additional_context, series_context) if part
         )
