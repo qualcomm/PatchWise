@@ -92,6 +92,7 @@ def _process_loop(
     send: bool,
     watch: bool,
     fix: bool,
+    log_file: str,
 ) -> None:
     """Process mail in a loop or once based on the watch flag."""
     logger.info(f"IMAP: {config.imap.server}:{config.imap.port}")
@@ -100,7 +101,9 @@ def _process_loop(
     mail_client = MailClient(config, send=send)
     try:
         while True:
-            process_mail(mail_client, criteria, reviews, config, fix=fix)
+            process_mail(
+                mail_client, criteria, reviews, config, log_file=log_file, fix=fix
+            )
 
             if watch:
                 logger.info(f"Sleeping for {WATCH_INTERVAL}")
@@ -117,4 +120,12 @@ def run_mail_mode(args: argparse.Namespace) -> None:
     criteria = build_criteria(args)
     reviews = get_selected_reviews_from_args(args)
     config = MailConfig.load()
-    _process_loop(criteria, reviews, config, args.send, args.watch, fix=args.fix)
+    _process_loop(
+        criteria,
+        reviews,
+        config,
+        args.send,
+        args.watch,
+        fix=args.fix,
+        log_file=args.log_file,
+    )
