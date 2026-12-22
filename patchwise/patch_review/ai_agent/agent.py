@@ -1316,6 +1316,11 @@ workspace-relative paths, line numbers, and relevant excerpts.
     def _tool_read_file(
         self, path: str, start: int = 1, end: Optional[int] = None
     ) -> Dict[str, Any]:
+        if end is not None and start > end:
+            return {
+                "ok": False,
+                "error": f"start must be <= end (got start={start}, end={end})",
+            }
         try:
             # Validation only, rejects "../" escapes
             self._abs_in_kernel(path)
