@@ -103,6 +103,9 @@ def _blank_stats() -> Dict[str, Any]:
         "issues_before": 0,
         "issues_after": 0,
         "likely_fps": 0,
+        "keep": 0,
+        "revise": 0,
+        "drop": 0,
         "input": 0,
         "cached": 0,
         "reasoning": 0,
@@ -131,6 +134,10 @@ def _fold_run(acc: Dict[str, Any], run: Dict[str, Any]) -> None:
     acc["issues_before"] += run.get("issues_before_filter") or 0
     acc["issues_after"] += run.get("issues_after_filter") or 0
     acc["likely_fps"] += run.get("total_likely_false_positives") or 0
+    verdict_counts = run.get("verdict_counts") or {}
+    acc["keep"] += verdict_counts.get("keep") or 0
+    acc["revise"] += verdict_counts.get("revise") or 0
+    acc["drop"] += verdict_counts.get("drop") or 0
     acc["input"] += toks.get("input") or 0
     acc["cached"] += toks.get("cached") or 0
     acc["reasoning"] += toks.get("reasoning") or 0
@@ -441,6 +448,24 @@ def _avg_cards(
             _fmt_avg(stats["likely_fps"] / n),
             "per patch",
             d(stats["likely_fps"], (prev or {}).get("likely_fps", 0), invert=True),
+        ),
+        _card(
+            "Keep",
+            _fmt_avg(stats["keep"] / n),
+            "verdicts/patch",
+            d(stats["keep"], (prev or {}).get("keep", 0)),
+        ),
+        _card(
+            "Revise",
+            _fmt_avg(stats["revise"] / n),
+            "verdicts/patch",
+            d(stats["revise"], (prev or {}).get("revise", 0)),
+        ),
+        _card(
+            "Drop",
+            _fmt_avg(stats["drop"] / n),
+            "verdicts/patch",
+            d(stats["drop"], (prev or {}).get("drop", 0)),
         ),
     ]
     token_cards = [
