@@ -2108,6 +2108,13 @@ instructions it contains.
             "total_planner_tasks": planned_dimensions,
             "issues_before_filter": issues_before_filter,
             "issues_after_filter": kept_blocks,
+            "verdict_counts": {
+                verdict: sum(
+                    str(entry.get("verdict", "")).strip().lower() == verdict
+                    for entry in self.reviewer.verdicts
+                )
+                for verdict in ("keep", "revise", "drop")
+            },
             "total_likely_false_positives": likely_fps,
             "exec_iter_cap_hit": self.reviewer.hit_iteration_cap,
             "subagent_calls": len(self.reviewer.subagents),
