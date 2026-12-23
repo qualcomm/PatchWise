@@ -4,12 +4,12 @@
 """Menuconfig-style editor for patchwise_config.yaml, built on ``blessed``.
 
 ``blessed`` re-measures the terminal (``term.height``/``term.width``) straight from
-the tty on every access rather than caching pad/window geometry, so a plain
-full-redraw-every-frame loop is resize-safe by construction: there is no persistent
-geometry that a burst of resize events can desync (unlike a curses pad, whose
-cached row/col bookkeping can go out of bounds mid-resize and raise ``curses.error``
-on an unguarded background thread). This mirrors the terminal-control approach
-``patchwise/ui/screen.py`` already uses for the live review dashboard.
+the tty rather than caching pad/window geometry, so redraws after input or a resize
+use current dimensions. There is no persistent geometry that resize events can
+desync (unlike a curses pad, whose cached row/column bookkeeping can go out of
+bounds mid-resize and raise ``curses.error`` on an unguarded background thread).
+This mirrors the terminal-control approach ``patchwise/ui/screen.py`` already uses
+for the live review dashboard.
 
 This module only translates the merged config dict into a tree of ``Menu``/``Item``
 objects and persists edits immediately via
@@ -41,6 +41,16 @@ MAP_ENTRY_FIELDS: Dict[KeyPath, Tuple[str, ...]] = {
     ("ai", "models"): ("model", "provider", "reasoning_effort"),
     ("mail", "deprecated_lists"): ("replacement", "message"),
 }
+# Optional fields shown in existing entries and used to seed new entries.
+MAP_ENTRY_DEFAULTS: Dict[KeyPath, Dict[str, Any]] = {
+    ("ai", "providers"): {"api_key": "", "extra_headers": {}},
+    ("ai", "models"): {"provider": "", "reasoning_effort": ""},
+    ("mail", "deprecated_lists"): {},
+}
+STRING_MAP_FIELDS: set[KeyPath] = {
+    ("ai", "extra_headers"),
+    ("ai", "providers", "*", "extra_headers"),
+}
 
 # String options that name an entry of another config dict, mapped to that dict
 # and to what an empty value uses. Enter picks a name from a list rather than
@@ -52,6 +62,19 @@ NAME_CHOICES: Dict[KeyPath, Tuple[KeyPath, str]] = {
         ("ai", "models"),
         "ai.model",
     ),
+}
+
+HIDDEN_FIELDS: set[KeyPath] = {
+    ("api_key_disclaimer", "options"),
+}
+
+# Credentials and custom header values are masked in labels and prompts.
+SENSITIVE_FIELDS: set[KeyPath] = {
+    ("mail", "password"),
+    ("ai", "api_key"),
+    ("ai", "extra_headers", "*"),
+    ("ai", "providers", "*", "api_key"),
+    ("ai", "providers", "*", "extra_headers", "*"),
 }
 
 # A label longer than the terminal width would wrap onto the next terminal row and
@@ -80,7 +103,7 @@ _ACTIVE_TERM: Optional["blessed.Terminal"] = None
 def _parse_descriptions(yaml_path) -> Dict[KeyPath, str]:
     """Collect the "# ..." comment block directly above each key in a YAML file,
     keyed by that key's dotted path. Best-effort: a key with no comment above it
-    simply has no entry."""
+    simply has no entry. Skips commented-out YAML keys."""
     descriptions: Dict[KeyPath, str] = {}
     stack: List[Tuple[int, str]] = []
     pending: List[str] = []
@@ -94,6 +117,10 @@ def _parse_descriptions(yaml_path) -> Dict[KeyPath, str]:
             if stripped.startswith("#"):
                 # Keep the text's own indentation, e.g. of a YAML example.
                 text = stripped[1:]
+                # Skip commented-out YAML keys (e.g., "# schema_version: ...")
+                if _KEY_LINE_RE.match(text.strip()):
+                    pending = []
+                    continue
                 pending.append(text[1:] if text.startswith(" ") else text)
                 continue
             match = _KEY_LINE_RE.match(line)
@@ -118,13 +145,14 @@ class Item:
     ``label_fn`` may be a plain string or a zero-arg callable recomputed on every
     render (so a leaf's "(user)"/"(default)" tag stays live after an edit).
     Exactly one of ``submenu``/``action`` is normally set: Enter pushes ``submenu``
-    if present, otherwise calls ``action``.
+    if present, otherwise calls ``action``. An action may return True to close the
+    current submenu after it succeeds.
     """
 
     def __init__(
         self,
         label_fn: Union[str, Callable[[], str]],
-        action: Optional[Callable[[], None]] = None,
+        action: Optional[Callable[[], Any]] = None,
         submenu: Optional["Menu"] = None,
         key_path: Optional[KeyPath] = None,
     ) -> None:
@@ -162,11 +190,31 @@ class Menu:
             self.current_option = max(0, min(self.current_option, len(self.items) - 1))
 
 
-def _format_value(value: Any) -> str:
+def _matches_path(pattern: KeyPath, key_path: KeyPath) -> bool:
+    return len(pattern) == len(key_path) and all(
+        part == "*" or part == key for part, key in zip(pattern, key_path)
+    )
+
+
+def _is_sensitive_field(key_path: KeyPath) -> bool:
+    return any(_matches_path(pattern, key_path) for pattern in SENSITIVE_FIELDS)
+
+
+def _is_string_map(key_path: KeyPath) -> bool:
+    return any(_matches_path(pattern, key_path) for pattern in STRING_MAP_FIELDS)
+
+
+def _display_value(value: Any, key_path: KeyPath) -> str:
+    if _is_sensitive_field(key_path):
+        return "***" if value else "(empty)"
     if isinstance(value, list):
         return "[" + ", ".join(str(item) for item in value) + "]"
     if isinstance(value, dict):
-        return "{" + ", ".join(f"{k}: {v}" for k, v in value.items()) + "}"
+        fields = ", ".join(
+            f"{key}: {_display_value(item, key_path + (key,))}"
+            for key, item in value.items()
+        )
+        return "{" + fields + "}"
     return str(value)
 
 
@@ -203,7 +251,8 @@ def _leaf_label(
     key: str, value: Any, key_path: KeyPath, defaults_root: Dict[str, Any]
 ) -> str:
     tag = "user" if _is_overridden(value, key_path, defaults_root) else "default"
-    return _truncate_label(f"{key} = {_format_value(value)}  ({tag})")
+    display_value = _display_value(value, key_path)
+    return _truncate_label(f"{key} = {display_value}  ({tag})")
 
 
 def _leaf_label_fn(
@@ -229,10 +278,7 @@ def _description_lines(menu: Menu, item: Item, width: int) -> List[str]:
 
 
 def _render_frame(term: "blessed.Terminal", menu: Menu) -> str:
-    """Build one full-screen frame for ``menu`` as a plain string, sized off the
-    terminal's *current* height/width. Called fresh on every loop iteration, so a
-    mid-resize frame simply picks up the new dimensions next time — there is no
-    cached geometry to go stale."""
+    """Build one full-screen frame for ``menu`` using the terminal's current size."""
     width = term.width or (FALLBACK_LABEL_WIDTH + LABEL_COLUMN + 2)
     height = term.height or 24
 
@@ -280,7 +326,7 @@ def _draw(term: "blessed.Terminal", menu: Menu) -> None:
     term.stream.flush()
 
 
-def _prompt_text(prompt: str, initial: str) -> Optional[str]:
+def _prompt_text(prompt: str, initial: str, secret: bool = False) -> Optional[str]:
     """Show a single-line text prompt pre-filled with ``initial``.
 
     Returns the edited text, or None if the user cancelled with Esc.
@@ -292,7 +338,7 @@ def _prompt_text(prompt: str, initial: str) -> Optional[str]:
     while True:
         frame = term.home + term.clear
         frame += term.bold(prompt) + "\r\n\r\n"
-        frame += "".join(buf)
+        frame += ("*" * len(buf)) if secret else "".join(buf)
         term.stream.write(frame)
         term.stream.flush()
 
@@ -314,21 +360,28 @@ def _prompt_text(prompt: str, initial: str) -> Optional[str]:
 
     if cancelled:
         return None
-    return "".join(buf).strip()
+    return "".join(buf)
 
 
 def _prompt_choice(
-    prompt: str, choices: List[Tuple[str, str]], current: str
-) -> Optional[str]:
+    prompt: str,
+    choices: List[Tuple[Any, str]],
+    current: Any,
+    key_path: Optional[KeyPath] = None,
+    descriptions: Optional[Dict[KeyPath, str]] = None,
+) -> Optional[Any]:
     """The value of the (value, label) choice the user picks, or None on Esc."""
     term = _ACTIVE_TERM
     assert term is not None
     values = [value for value, _ in choices]
-    menu = Menu(prompt, "Enter to choose, Esc to cancel.")
-    menu.items = [Item(label) for _, label in choices]
+    menu = Menu(prompt, "Enter to choose, Esc to cancel.", descriptions)
+    menu.items = [Item(label, key_path=key_path) for _, label in choices]
     menu.current_option = values.index(current) if current in values else 0
+    redraw = True
     while True:
-        _draw(term, menu)
+        if redraw:
+            _draw(term, menu)
+            redraw = False
         key = term.inkey(timeout=0.3)
         if not key:
             continue
@@ -338,8 +391,10 @@ def _prompt_choice(
             return values[menu.current_option]
         if key.code == term.KEY_UP:
             menu.current_option = (menu.current_option - 1) % len(values)
+            redraw = True
         elif key.code == term.KEY_DOWN:
             menu.current_option = (menu.current_option + 1) % len(values)
+            redraw = True
 
 
 def _confirm_restore(label: str) -> bool:
@@ -350,15 +405,13 @@ def _confirm_restore(label: str) -> bool:
     a single accidental keypress away.
     """
     answer = _prompt_text(f"Type 'yes' to restore defaults for '{label}':", "")
-    return (answer or "").strip().lower() == "yes"
+    return answer.strip().lower() == "yes" if answer else False
 
 
 def _validate_scalar(
     key_path: KeyPath, current: Any, text: str
 ) -> Tuple[Any, Optional[str]]:
-    """Convert ``text`` to the type of ``current`` and check it against any
-    config.CHOICES for ``key_path``, matched case-insensitively and stored in
-    the canonical spelling. Returns ``(value, None)`` or ``(None, error_message)``."""
+    """Convert ``text`` to the type of ``current`` or return an error."""
     value: Any = text
     if isinstance(current, int):
         try:
@@ -383,21 +436,38 @@ def _validate_scalar(
     return value, None
 
 
-def _edit_scalar(node: Dict[str, Any], key: str, key_path: KeyPath) -> None:
+def _edit_scalar(
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    descriptions: Optional[Dict[KeyPath, str]] = None,
+) -> None:
     current = node[key]
-    text = str(current)
-    prompt = f"Edit {key}:"
-    while True:
-        new_text = _prompt_text(prompt, text)
-        if new_text is None:
+    choices = CHOICES.get(key_path)
+    if choices is not None:
+        new_value = _prompt_choice(
+            f"Edit {key}:",
+            [(option, str(option)) for option in choices],
+            current,
+            key_path=key_path,
+            descriptions=descriptions,
+        )
+        if new_value is None:
             return
-        new_value, error = _validate_scalar(key_path, current, new_text)
-        if error is None:
-            break
-        # Re-prompt with the rejected text and the reason, rather than silently
-        # discarding the edit or persisting a value that breaks later runs.
-        text = new_text
-        prompt = f"Edit {key}:  [invalid: {error}]"
+    else:
+        text = "" if _is_sensitive_field(key_path) else str(current)
+        prompt = f"Edit {key}:"
+        while True:
+            new_text = _prompt_text(prompt, text, secret=_is_sensitive_field(key_path))
+            if new_text is None:
+                return
+            new_value, error = _validate_scalar(key_path, current, new_text)
+            if error is None:
+                break
+            # Re-prompt with the rejected text and the reason, rather than silently
+            # discarding the edit or persisting a value that breaks later runs.
+            text = new_text
+            prompt = f"Edit {key}:  [invalid: {error}]"
 
     node[key] = new_value
     update_user_config(key_path, new_value)
@@ -415,10 +485,13 @@ def _toggle_action_fn(
 
 
 def _scalar_edit_action_fn(
-    node: Dict[str, Any], key: str, key_path: KeyPath
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    descriptions: Optional[Dict[KeyPath, str]] = None,
 ) -> Callable[[], None]:
     def _edit() -> None:
-        _edit_scalar(node, key, key_path)
+        _edit_scalar(node, key, key_path, descriptions)
 
     return _edit
 
@@ -464,6 +537,7 @@ def _build_leaf_item(
     key: str,
     key_path: KeyPath,
     defaults_root: Dict[str, Any],
+    descriptions: Optional[Dict[KeyPath, str]] = None,
 ) -> Item:
     label_fn = _leaf_label_fn(node, key, key_path, defaults_root)
     value = node[key]
@@ -472,7 +546,7 @@ def _build_leaf_item(
     elif isinstance(value, str) and _name_choice(key_path):
         action = _name_choice_action_fn(node, key, key_path)
     else:
-        action = _scalar_edit_action_fn(node, key, key_path)
+        action = _scalar_edit_action_fn(node, key, key_path, descriptions)
     return Item(label_fn, action=action, key_path=key_path)
 
 
@@ -483,8 +557,12 @@ def _delete_item_action_fn(
     key_path: KeyPath,
     defaults_root: Dict[str, Any],
     index: int,
+    item_value: Any,
 ) -> Callable[[], None]:
     def _delete() -> None:
+        answer = _prompt_text(f"Type 'delete' to remove '{item_value}':", "")
+        if not answer or answer.strip().lower() != "delete":
+            return
         values = node[key]
         if 0 <= index < len(values):
             del values[index]
@@ -529,6 +607,13 @@ def _restore_list_action_fn(
     return _restore
 
 
+def _list_item_label_fn(index: int, item_value: Any) -> Callable[[], str]:
+    def _label() -> str:
+        return _truncate_label(f"[{index}] {item_value}  (press Enter to delete)")
+
+    return _label
+
+
 def _populate_list_submenu(
     submenu: Menu,
     node: Dict[str, Any],
@@ -539,10 +624,10 @@ def _populate_list_submenu(
     submenu.items = []
     for index, item_value in enumerate(node[key]):
         delete_action = _delete_item_action_fn(
-            submenu, node, key, key_path, defaults_root, index
+            submenu, node, key, key_path, defaults_root, index, item_value
         )
-        label = _truncate_label(f"[{index}] {item_value}  (delete)")
-        submenu.items.append(Item(label, action=delete_action, key_path=key_path))
+        label_fn = _list_item_label_fn(index, item_value)
+        submenu.items.append(Item(label_fn, action=delete_action, key_path=key_path))
     add_action = _add_item_action_fn(submenu, node, key, key_path, defaults_root)
     submenu.items.append(Item("Add new item...", action=add_action, key_path=key_path))
     restore_action = _restore_list_action_fn(
@@ -571,6 +656,18 @@ def _build_list_item(
     return Item(label_fn, submenu=submenu, key_path=key_path)
 
 
+def _prompt_map_key(key: str, existing: Dict[str, Any]) -> Optional[str]:
+    prompt = f"New key for {key}:"
+    while True:
+        new_key = _prompt_text(prompt, "")
+        if not new_key or not new_key.strip():
+            return None
+        new_key = new_key.strip()
+        if new_key not in existing:
+            return new_key
+        prompt = f"{new_key!r} already exists. Choose a different key for {key}:"
+
+
 def _add_map_item_action_fn(
     submenu: Menu,
     node: Dict[str, Any],
@@ -580,16 +677,20 @@ def _add_map_item_action_fn(
     descriptions: Dict[KeyPath, str],
 ) -> Callable[[], None]:
     def _add() -> None:
-        new_key = _prompt_text(f"New key for {key}:", "")
-        if not new_key:
+        new_key = _prompt_map_key(key, node[key])
+        if new_key is None:
             return
-        entry: Dict[str, str] = {}
+        entry = copy.deepcopy(MAP_ENTRY_DEFAULTS[key_path])
         for field in MAP_ENTRY_FIELDS[key_path]:
             field_path = key_path + (new_key, field)
             if _name_choice(field_path):
                 value = _choose_name(field_path, "")
             else:
-                value = _prompt_text(f"{field} for {new_key}:", "")
+                value = _prompt_text(
+                    f"{field} for {new_key}:",
+                    "",
+                    secret=_is_sensitive_field(field_path),
+                )
             if value is None:
                 return
             entry[field] = value
@@ -598,6 +699,42 @@ def _add_map_item_action_fn(
         _populate_map_submenu(submenu, node, key, key_path, defaults_root, descriptions)
 
     return _add
+
+
+def _reset_mapping_entry(
+    node: Dict[str, Any],
+    key: str,
+    entry_key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+) -> None:
+    entry_path = key_path + (entry_key,)
+    reset_user_config(entry_path)
+    found, default_entry = _get_at_path(defaults_root, entry_path)
+    if found:
+        node[key][entry_key] = copy.deepcopy(default_entry)
+    else:
+        node[key].pop(entry_key, None)
+
+
+def _delete_map_entry_action_fn(
+    submenu: Menu,
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+    entry_key: str,
+) -> Callable[[], bool]:
+    def _delete() -> bool:
+        answer = _prompt_text(f"Type 'delete' to remove '{entry_key}':", "")
+        if not answer or answer.strip().lower() != "delete":
+            return False
+        _reset_mapping_entry(node, key, entry_key, key_path, defaults_root)
+        _populate_map_submenu(submenu, node, key, key_path, defaults_root, descriptions)
+        return True
+
+    return _delete
 
 
 def _restore_map_action_fn(
@@ -631,15 +768,34 @@ def _populate_map_submenu(
     for child_key, child_value in node[key].items():
         child_path = key_path + (child_key,)
         if isinstance(child_value, dict):
+            for field, default_value in MAP_ENTRY_DEFAULTS[key_path].items():
+                child_value.setdefault(field, copy.deepcopy(default_value))
             label_fn = _leaf_label_fn(node[key], child_key, child_path, defaults_root)
             entry_menu = _build_menu(
                 child_value, defaults_root, child_path, child_key, descriptions
+            )
+            entry_menu.items.append(
+                Item(
+                    "Delete this entry...",
+                    action=_delete_map_entry_action_fn(
+                        submenu,
+                        node,
+                        key,
+                        key_path,
+                        defaults_root,
+                        descriptions,
+                        child_key,
+                    ),
+                    key_path=child_path,
+                )
             )
             item = Item(label_fn, submenu=entry_menu, key_path=child_path)
         else:
             # An old-style "model: display name" entry, which has no submenu to
             # build; Restore Defaults clears it.
-            item = _build_leaf_item(node[key], child_key, child_path, defaults_root)
+            item = _build_leaf_item(
+                node[key], child_key, child_path, defaults_root, descriptions
+            )
         submenu.items.append(item)
     add_action = _add_map_item_action_fn(
         submenu, node, key, key_path, defaults_root, descriptions
@@ -668,6 +824,159 @@ def _build_map_item(
         descriptions,
     )
     _populate_map_submenu(submenu, node, key, key_path, defaults_root, descriptions)
+    return Item(label_fn, submenu=submenu, key_path=key_path)
+
+
+def _add_string_map_item_action_fn(
+    submenu: Menu,
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+) -> Callable[[], None]:
+    def _add() -> None:
+        new_key = _prompt_map_key(key, node[key])
+        if new_key is None:
+            return
+        value_path = key_path + (new_key,)
+        value = _prompt_text(
+            f"Value for {new_key}:", "", secret=_is_sensitive_field(value_path)
+        )
+        if value is None:
+            return
+        node[key][new_key] = value
+        update_user_config(value_path, value)
+        _populate_string_map_submenu(
+            submenu, node, key, key_path, defaults_root, descriptions
+        )
+
+    return _add
+
+
+def _delete_string_map_item_action_fn(
+    submenu: Menu,
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+    entry_key: str,
+) -> Callable[[], bool]:
+    def _delete() -> bool:
+        answer = _prompt_text(f"Type 'delete' to remove '{entry_key}':", "")
+        if not answer or answer.strip().lower() != "delete":
+            return False
+        _reset_mapping_entry(node, key, entry_key, key_path, defaults_root)
+        _populate_string_map_submenu(
+            submenu, node, key, key_path, defaults_root, descriptions
+        )
+        return True
+
+    return _delete
+
+
+def _restore_string_map_action_fn(
+    submenu: Menu,
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+) -> Callable[[], None]:
+    def _restore() -> None:
+        if not _confirm_restore(key):
+            return
+        reset_user_config(key_path)
+        found, default_value = _get_at_path(defaults_root, key_path)
+        node[key] = copy.deepcopy(default_value) if found else {}
+        _populate_string_map_submenu(
+            submenu, node, key, key_path, defaults_root, descriptions
+        )
+
+    return _restore
+
+
+def _populate_string_map_submenu(
+    submenu: Menu,
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+) -> None:
+    submenu.items = []
+    for entry_key in node[key]:
+        entry_path = key_path + (entry_key,)
+        entry_menu = Menu(
+            entry_key,
+            "Edit the value or delete this entry.",
+            descriptions,
+        )
+        entry_menu.items.append(
+            _build_leaf_item(
+                node[key], entry_key, entry_path, defaults_root, descriptions
+            )
+        )
+        entry_menu.items.append(
+            Item(
+                "Delete this entry...",
+                action=_delete_string_map_item_action_fn(
+                    submenu,
+                    node,
+                    key,
+                    key_path,
+                    defaults_root,
+                    descriptions,
+                    entry_key,
+                ),
+                key_path=entry_path,
+            )
+        )
+        submenu.items.append(
+            Item(
+                _leaf_label_fn(node[key], entry_key, entry_path, defaults_root),
+                submenu=entry_menu,
+                key_path=entry_path,
+            )
+        )
+    submenu.items.append(
+        Item(
+            "Add new item...",
+            action=_add_string_map_item_action_fn(
+                submenu, node, key, key_path, defaults_root, descriptions
+            ),
+            key_path=key_path,
+        )
+    )
+    submenu.items.append(
+        Item(
+            "Restore Defaults",
+            action=_restore_string_map_action_fn(
+                submenu, node, key, key_path, defaults_root, descriptions
+            ),
+            key_path=key_path,
+        )
+    )
+    submenu.clamp_selection()
+
+
+def _build_string_map_item(
+    node: Dict[str, Any],
+    key: str,
+    key_path: KeyPath,
+    defaults_root: Dict[str, Any],
+    descriptions: Dict[KeyPath, str],
+) -> Item:
+    label_fn = _leaf_label_fn(node, key, key_path, defaults_root)
+    submenu = Menu(
+        key,
+        "Select an item to edit or delete, or 'Add new item...' to append.",
+        descriptions,
+    )
+    _populate_string_map_submenu(
+        submenu, node, key, key_path, defaults_root, descriptions
+    )
     return Item(label_fn, submenu=submenu, key_path=key_path)
 
 
@@ -700,9 +1009,17 @@ def _populate_section_menu(
     menu.items = []
     for key, value in node.items():
         child_path = key_path + (key,)
+        if child_path in HIDDEN_FIELDS:
+            continue
         if isinstance(value, dict) and child_path in MAP_ENTRY_FIELDS:
             menu.items.append(
                 _build_map_item(node, key, child_path, defaults_root, descriptions)
+            )
+        elif isinstance(value, dict) and _is_string_map(child_path):
+            menu.items.append(
+                _build_string_map_item(
+                    node, key, child_path, defaults_root, descriptions
+                )
             )
         elif isinstance(value, dict):
             submenu = _build_menu(value, defaults_root, child_path, key, descriptions)
@@ -712,7 +1029,9 @@ def _populate_section_menu(
                 _build_list_item(node, key, child_path, defaults_root, descriptions)
             )
         else:
-            menu.items.append(_build_leaf_item(node, key, child_path, defaults_root))
+            menu.items.append(
+                _build_leaf_item(node, key, child_path, defaults_root, descriptions)
+            )
     restore_action = _restore_section_action_fn(
         menu, node, key_path, defaults_root, descriptions
     )
@@ -736,15 +1055,17 @@ def _build_menu(
 
 def _run_menu(term: "blessed.Terminal", root_menu: Menu) -> None:
     stack: List[Menu] = [root_menu]
+    last_size = None
+    redraw = True
     while stack:
         menu = stack[-1]
         menu.clamp_selection()
-        _draw(term, menu)
+        current_size = (term.width, term.height)
+        if redraw or current_size != last_size:
+            _draw(term, menu)
+            redraw = False
+            last_size = current_size
 
-        # A timeout means "nothing happened in the last 0.3s" (no keypress) — the
-        # loop simply comes back around and redraws off the terminal's current
-        # height/width, so a resize is picked up on the very next frame with no
-        # separate resize handling needed.
         key = term.inkey(timeout=0.3)
         if not key:
             continue
@@ -755,13 +1076,19 @@ def _run_menu(term: "blessed.Terminal", root_menu: Menu) -> None:
         elif key.code == term.KEY_DOWN:
             if menu.items:
                 menu.current_option = (menu.current_option + 1) % len(menu.items)
-        elif key.code in (term.KEY_ENTER, term.KEY_RIGHT) or key in ("\n", "\r"):
+        elif key.code == term.KEY_ENTER or key in ("\n", "\r"):
             if menu.items:
                 item = menu.items[menu.current_option]
                 if item.submenu is not None:
                     stack.append(item.submenu)
                 elif item.action is not None:
-                    item.action()
+                    if item.action() is True and len(stack) > 1:
+                        stack.pop()
+        elif key.code == term.KEY_RIGHT:
+            if menu.items:
+                item = menu.items[menu.current_option]
+                if item.submenu is not None:
+                    stack.append(item.submenu)
         elif key.code in (term.KEY_LEFT, term.KEY_ESCAPE):
             # Left/Escape go back a level; at the root there's no level to go
             # back to, so treat it as a no-op rather than popping the last
@@ -770,6 +1097,7 @@ def _run_menu(term: "blessed.Terminal", root_menu: Menu) -> None:
                 stack.pop()
         elif key.lower() == "q":
             stack.clear()
+        redraw = True
 
 
 def run_config_editor() -> None:

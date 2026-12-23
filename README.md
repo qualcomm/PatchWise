@@ -18,6 +18,7 @@
   - [AI Code Review](#ai-code-review)
   - [Crashdump Root-Cause Analysis](#crashdump-root-cause-analysis)
   - [Mail Mode](#mail-mode)
+  - [Configuration Options](#configuration-options)
 - [Command-Line Options](#command-line-options)
 - [Development](#development)
 - [Getting in Contact](#getting-in-contact)
@@ -320,11 +321,11 @@ mail:
 - `1`: reply to the sender, CC `always_cc`
 - `2`: reply to the sender, CC the original To/Cc recipients (filtered to `accepted_sender_domains`) plus `always_cc` plus `additional_cc`
 
----
-
-## Configuration
+### Configuration Options
 
 PatchWise merges [`patchwise/default_config.yaml`](patchwise/default_config.yaml) (shipped defaults) under `~/.config/patchwise_config.yaml` (user overrides) — see that file for all available options.
+
+#### Output Severity Rating
 
 To include the false-positive filter's severity rating in code-review findings, set:
 
@@ -341,6 +342,8 @@ option does not change which findings are kept or dropped.
 
 After merging defaults and user overrides, `output_severity` must be a boolean
 (`true` or `false`, without quotes).
+
+#### Multiple Models and Providers
 
 To run code-review agents on different models, name each provider once under
 `ai.providers` and each model under `ai.models`, then pick one model per agent
@@ -365,6 +368,8 @@ ai:
 ```
 
 The agents are `subsystem_selector`, `planner`, `critic`, `reviewer`, `fp_filter` and `renderer`.
+
+#### Checkpatch AI Filter
 
 Set `static_analysis.Checkpatch.ai_filter.enabled` to `true` to enable AI filtering of Checkpatch false positives (off by default). Its `model` names an `ai.models` entry too.
 
