@@ -55,7 +55,12 @@ In general, contributors should develop on branches based off of `main` and pull
 
 Here are a few things you can do that will increase the likelihood of your pull request to be accepted:
 
-- Before submitting a pull request, please format your Python code using Black- https://pypi.org/project/black/. 
+- Before submitting a pull request, run Ruff and Black on the Python files you changed:
+
+    ```bash
+    uvx --from ruff==0.17.7 ruff check path/to/file.py
+    uvx --from black==26.12.0 black --check path/to/file.py
+    ```
 - Write tests.
 - Keep your change as focused as possible.
   If you want to make multiple independent changes, please consider submitting them as separate pull requests.

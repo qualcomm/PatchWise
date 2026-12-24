@@ -1,0 +1,52 @@
+name: Python Style
+
+on:
+  pull_request:
+    branches: [main, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  python-style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.10"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Check changed Python files
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=()
+          while IFS= read -r -d '' file; do
+            files+=("$file")
+          done < <(git diff --name-only --diff-filter=ACMRTUXB -z "$BASE_SHA...$HEAD_SHA" -- '*.py')
+
+          if ((${#files[@]} == 0)); then
+            echo "No Python files changed."
+            exit 0
+          fi
+
+          uvx --from ruff==0.17.7 ruff check "${files[@]}"
+          uvx --from black==26.12.0 black --check "${files[@]}"
