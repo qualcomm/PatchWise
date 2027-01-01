@@ -13,11 +13,13 @@ import sys
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from collections.abc import Iterator
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Literal, Optional, Union
+from typing import Any, Literal
 
 import docker
 import requests
@@ -101,8 +103,8 @@ def _run_checked(
     command: list[str],
     *,
     user: str,
-    workdir: Optional[str] = None,
-    environment: Optional[dict[str, str]] = None,
+    workdir: str | None = None,
+    environment: dict[str, str] | None = None,
 ) -> None:
     """Run a setup command in the container and raise if it fails."""
     result = container.exec_run(
@@ -189,7 +191,7 @@ _UNSET: Any = object()
 class DockerManager:
     READONLY_USER = "patchwise-ro"
     _adopted_owner: Any = _UNSET
-    _build_volume: Optional[str] = None
+    _build_volume: str | None = None
     sandbox_path = Path("/home") / PACKAGE_NAME
     build_dir = sandbox_path / "build"
     kernel_dir = sandbox_path / "kernel"
@@ -220,7 +222,7 @@ class DockerManager:
         self.commit_sha = commit_sha
         self.git_subdir = (git_subdir or "").strip("/")
         self._container_lock = threading.Lock()
-        self._container_object: Optional[Container] = None
+        self._container_object: Container | None = None
         self._exec_clients: queue.LifoQueue[docker.DockerClient] = queue.LifoQueue()
         self.client = _docker_client()
         require_workspace_root(str(self.repo_path))
@@ -232,7 +234,7 @@ class DockerManager:
             )
         self._external_git_dir = self._find_external_git_dir()
 
-    def _find_external_git_dir(self) -> Optional[Path]:
+    def _find_external_git_dir(self) -> Path | None:
         """Return the git common dir when it lives outside ``repo_path``.
 
         A ``git worktree`` checkout's ``.git`` is a file pointing at an
@@ -323,7 +325,7 @@ class DockerManager:
                 self.client.volumes.get(volume).remove(force=True)
             except NotFound:
                 continue
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 self.logger.warning(
                     "Failed to remove overlay volume %s: %s", volume, _error_text(error)
                 )
@@ -399,7 +401,7 @@ class DockerManager:
             self._container().remove(force=True)
         except NotFound:
             pass
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             self.logger.warning(
                 "Failed to remove container %s: %s",
                 self.container_name,
@@ -559,7 +561,7 @@ class DockerManager:
 
     def start_container(
         self,
-        mounts: Optional[dict[Path, str]] = None,
+        mounts: dict[Path, str] | None = None,
         *,
         mount_shared_build: bool = True,
         reset_tree: bool = True,
@@ -620,8 +622,8 @@ class DockerManager:
         *,
         input: Any,
         text: bool,
-        user: Optional[str],
-        environment: Optional[dict[str, str]],
+        user: str | None,
+        environment: dict[str, str] | None,
     ) -> tuple[int, tuple[Any, Any]]:
         container_id = self._container().id
         with self._exec_client() as client:
@@ -657,7 +659,7 @@ class DockerManager:
                             sock.shutdown(socket.SHUT_WR)
                         except OSError:
                             pass
-                    except Exception as error:
+                    except Exception as error:  # noqa: BLE001
                         write_error.append(error)
 
                 writer = threading.Thread(target=write_stdin)
@@ -693,12 +695,12 @@ class DockerManager:
     def exec_command(
         self,
         command: list[str],
-        cwd: Optional[str] = None,
+        cwd: str | None = None,
         *,
-        input: Union[str, bytes, None] = None,
-        user: Optional[str] = None,
-        environment: Optional[dict[str, str]] = None,
-        wait_timeout: Optional[float] = None,
+        input: str | bytes | None = None,
+        user: str | None = None,
+        environment: dict[str, str] | None = None,
+        wait_timeout: float | None = None,
     ) -> DockerExecResult:
         """Execute a buffered command, with stdin closed unless input is supplied.
 
@@ -741,7 +743,7 @@ class DockerManager:
         def run() -> None:
             try:
                 result.set_result(execute())
-            except BaseException as error:
+            except BaseException as error:  # noqa: BLE001
                 result.set_exception(error)
 
         threading.Thread(target=run, daemon=True).start()
@@ -759,7 +761,7 @@ class DockerManager:
             ) from None
 
     def run_cmd_with_timer(
-        self, cmd: list[str], desc: str, cwd: Optional[str] = None, **kwargs: Any
+        self, cmd: list[str], desc: str, cwd: str | None = None, **kwargs: Any
     ) -> str:
         from patchwise.ui import events
 
@@ -797,9 +799,7 @@ class DockerManager:
         self.logger.debug("%s completed in %ss", desc, elapsed)
         return stdout + stderr
 
-    def read_file(
-        self, path: str, *, user: Optional[str] = None
-    ) -> Union[str, Literal[False]]:
+    def read_file(self, path: str, *, user: str | None = None) -> str | Literal[False]:
         result = self.exec_command(["cat", path], user=user)
         if result.exit_code != 0:
             self.logger.debug(
@@ -808,9 +808,7 @@ class DockerManager:
             return False
         return result.stdout_text()
 
-    def write_file(
-        self, path: str, content: str, *, user: Optional[str] = None
-    ) -> bool:
+    def write_file(self, path: str, content: str, *, user: str | None = None) -> bool:
         result = self.exec_command(["tee", path], input=content, user=user)
         if result.exit_code != 0:
             self.logger.debug(
@@ -842,7 +840,7 @@ class DockerManager:
             self._close_exec_clients()
             self._cleanup_overlays()
 
-    def _run_root(self, command: list[str], *, workdir: Optional[str] = None) -> None:
+    def _run_root(self, command: list[str], *, workdir: str | None = None) -> None:
         _run_checked(self._container(), command, user="root", workdir=workdir)
 
     def _become_repo_owner(self, owner: RepoOwner) -> None:
@@ -916,12 +914,12 @@ class ReadOnlyDockerManager:
     def exec_command(
         self,
         command: list[str],
-        cwd: Optional[str] = None,
+        cwd: str | None = None,
         *,
-        input: Union[str, bytes, None] = None,
-        user: Optional[str] = None,
-        environment: Optional[dict[str, str]] = None,
-        wait_timeout: Optional[float] = None,
+        input: str | bytes | None = None,
+        user: str | None = None,
+        environment: dict[str, str] | None = None,
+        wait_timeout: float | None = None,
     ) -> DockerExecResult:
         del user
         return self._manager.exec_command(
@@ -933,7 +931,7 @@ class ReadOnlyDockerManager:
             wait_timeout=wait_timeout,
         )
 
-    def read_file(self, path: str) -> Union[str, Literal[False]]:
+    def read_file(self, path: str) -> str | Literal[False]:
         return self._manager.read_file(path, user=self._user)
 
     def write_file(self, path: str, content: str) -> bool:
