@@ -239,6 +239,8 @@ class DockerManager:
         absolute path in the main clone; only ``repo_path`` is mounted, so
         that directory must be mounted separately at the same path.
         """
+        if self._repo_managed:
+            return None
         git_tree = self.repo_path / self.git_subdir
         common_dir = Path(Repo(git_tree).common_dir).resolve()
         return None if common_dir.is_relative_to(self.repo_path) else common_dir
