@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Set, Un
 from urllib.parse import unquote, urlparse
 import litellm
 import urllib3
+from docker.errors import DockerException
 
 from pathlib import Path
 
@@ -1034,7 +1035,7 @@ workspace-relative paths, line numbers, and relevant excerpts.
             "truncated": len(caller_list) > limit or len(references) > limit,
         }
         if skipped:
-            out["skipped_paths"] = skipped
+            out["skipped_paths"] = [rel for _, rel in skipped]
         return out
 
     # TODO: Do models prefer reading the whole function with read_file()?
@@ -1080,18 +1081,36 @@ workspace-relative paths, line numbers, and relevant excerpts.
             "total_definitions": len(ranked),
         }
 
+    def _search_path_kind(self, rel: str) -> str:
+        """Classify a workspace-relative path in the container."""
+        result = self.docker_manager.exec_command(
+            [
+                "sh",
+                "-c",
+                (
+                    'if [ -f "$1" ]; then echo file; '
+                    'elif [ -d "$1" ]; then echo dir; '
+                    "else echo missing; fi"
+                ),
+                "sh",
+                self._container_kernel_path(rel),
+            ],
+            cwd=None,
+        )
+        return result.stdout_text().strip()
+
     def _rg_search(
         self,
         pattern: str,
         file: Optional[Union[str, List[str]]] = None,
         glob: Optional[str] = None,
         count_only: bool = False,
-    ) -> Tuple[Optional[Union[List[Dict[str, Any]], int]], Optional[str], List[str]]:
+    ) -> tuple[list[dict[str, Any]] | int | None, str | None, list[tuple[str, str]]]:
         """Run ripgrep and attribute each hit to its innermost enclosing construct.
 
         Returns (hits, None, skipped) on success or (None, error_message,
-        skipped). `skipped` lists named paths that were absent from the tree and
-        dropped from the search. Each hit is {path, enclosing, line, snippet},
+        skipped). `skipped` pairs each absent input path with its relative path.
+        Each hit is {path, enclosing, line, snippet},
         deduped by (path, line); `enclosing` is {name, kind, start, end} for the
         innermost construct (function/struct/enum/union/typedef/macro/initializer)
         containing the hit, or None at file scope outside every indexed construct.
@@ -1108,7 +1127,7 @@ workspace-relative paths, line numbers, and relevant excerpts.
         # binding names like `qcom,apr.yaml`) is literal with nothing to escape.
         # A bare string is accepted and whitespace-split for back-compat.
         file_paths: List[str] = []  # validated, kernel-relative, existing
-        skipped: List[str] = []  # named but absent from the tree
+        skipped: list[tuple[str, str]] = []
         any_dir = False
         if file:
             toks = file if isinstance(file, list) else re.split(r"\s+", file.strip())
@@ -1118,28 +1137,13 @@ workspace-relative paths, line numbers, and relevant excerpts.
                 except ValueError as e:
                     return None, str(e), []
                 rel = self._kernel_rel(tok)
-                container_path = str(self.docker_manager.kernel_dir / rel)
-                result = self.docker_manager.exec_command(
-                    [
-                        "sh",
-                        "-c",
-                        (
-                            'if [ -f "$1" ]; then echo file; '
-                            'elif [ -d "$1" ]; then echo dir; '
-                            "else echo missing; fi"
-                        ),
-                        "sh",
-                        container_path,
-                    ],
-                    cwd=None,
-                )
-                kind = result.stdout_text().strip()
+                kind = self._search_path_kind(rel)
                 if kind == "missing":
                     # Drop a missing path and keep going: the model routinely
                     # passes several roots, and one stale path should not throw
                     # away the others' hits. Reported back via `skipped` so the
                     # model can correct it.
-                    skipped.append(rel)
+                    skipped.append((tok, rel))
                     continue
                 if kind == "dir":
                     any_dir = True
@@ -1147,7 +1151,8 @@ workspace-relative paths, line numbers, and relevant excerpts.
             # Every named path was missing — falling back to a tree-wide search
             # would silently change the question, so fail with the list instead.
             if skipped and not file_paths:
-                return None, f"file not found: {', '.join(skipped)}", skipped
+                missing = ", ".join(rel for _, rel in skipped)
+                return None, f"file not found: {missing}", skipped
 
         kernel_dir = self.docker_manager.kernel_dir
 
@@ -1193,7 +1198,7 @@ workspace-relative paths, line numbers, and relevant excerpts.
             return (
                 None,
                 f"invalid regex or search error: {detail[0] if detail else ''}",
-                skipped,
+                [],
             )
 
         if count_only:
@@ -1266,6 +1271,38 @@ workspace-relative paths, line numbers, and relevant excerpts.
             )
         return hits, None, skipped
 
+    def _grep_path_suggestions(self, skipped: list[tuple[str, str]]) -> dict[str, str]:
+        suggestions: dict[str, str] = {}
+        for path, _ in skipped:
+            trimmed = path.strip()
+            if not trimmed or trimmed == path:
+                continue
+            try:
+                self._abs_in_kernel(trimmed)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.logger.debug(
+                    "Cannot resolve grep path suggestion %r: %s", trimmed, error
+                )
+                continue
+            rel = self._kernel_rel(trimmed)
+            if not rel:
+                continue
+            try:
+                kind = self._search_path_kind(rel)
+            except (
+                DockerException,
+                OSError,
+                RuntimeError,
+                urllib3.exceptions.HTTPError,
+            ) as error:
+                self.logger.warning(
+                    "Cannot check grep path suggestion %r in Docker: %s", trimmed, error
+                )
+                continue
+            if kind in ("file", "dir"):
+                suggestions[path] = trimmed
+        return suggestions
+
     def _tool_grep(
         self,
         pattern: str,
@@ -1280,13 +1317,22 @@ workspace-relative paths, line numbers, and relevant excerpts.
         search_result, error, skipped = self._rg_search(
             pattern, file, glob, count_only=count_only
         )
+        suggestions = self._grep_path_suggestions(skipped)
         if error is not None:
+            if suggestions:
+                replacements = ", ".join(
+                    f"{path!r} -> {trimmed!r}" for path, trimmed in suggestions.items()
+                )
+                error = f"{error}. Retry without surrounding whitespace: {replacements}"
             return {"ok": False, "error": error}
+
+        path_details: dict[str, Any] = {}
+        if skipped:
+            path_details["skipped_paths"] = [rel for _, rel in skipped]
+        if suggestions:
+            path_details["path_suggestions"] = suggestions
         if count_only:
-            out: Dict[str, Any] = {"ok": True, "count": int(search_result or 0)}
-            if skipped:
-                out["skipped_paths"] = skipped
-            return out
+            return {"ok": True, "count": int(search_result or 0), **path_details}
         hits = search_result or []
         total = len(hits)
         # Project to grep's documented schema: `enclosing` gives the innermost
@@ -1302,15 +1348,13 @@ workspace-relative paths, line numbers, and relevant excerpts.
             for h in hits[: self._GREP_LIMIT]
         ]
         self._record_seen_files(*(r["path"] for r in results))
-        out: Dict[str, Any] = {
+        return {
             "ok": True,
             "result": results,
             "total": total,
             "truncated": total > self._GREP_LIMIT,
+            **path_details,
         }
-        if skipped:
-            out["skipped_paths"] = skipped
-        return out
 
     def _tool_read_file(
         self, path: str, start: int = 1, end: Optional[int] = None

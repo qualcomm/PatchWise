@@ -112,6 +112,9 @@ TOOLS = {
                 "without snippets or enclosing constructs. "
                 "If some scoped paths don't exist, the search still runs over "
                 "the rest and lists the dropped ones in 'skipped_paths'. "
+                "When trimming surrounding whitespace from a skipped input yields "
+                "an existing path, 'path_suggestions' maps the input to a path to "
+                "use in a retry. "
                 "By default searches *.c and *.h only. Use `glob` to widen: "
                 "e.g. '*.dts,*.dtsi,*.yaml' for DT/binding reviews, "
                 "'Kconfig,Makefile' for build-system searches."
@@ -140,7 +143,7 @@ TOOLS = {
                     "count_only": {
                         "type": "boolean",
                         "description": (
-                            "Return only {ok, count} instead of individual hits. "
+                            "Return a match count instead of individual hits. "
                             "Use for existence/count checks."
                         ),
                     },
