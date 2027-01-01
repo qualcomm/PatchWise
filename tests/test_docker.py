@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
-
 from docker.errors import DockerException, NotFound
 
 from patchwise import PACKAGE_PATH
