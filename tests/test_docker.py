@@ -230,6 +230,19 @@ def test_init_resolves_adopted_owner_once(monkeypatch, tmp_path):
     owner_of.assert_called_once_with(tmp_path.resolve())
 
 
+def test_init_skips_external_git_dir_for_repo_managed_workspace(monkeypatch, tmp_path):
+    (tmp_path / ".repo").mkdir()
+    monkeypatch.setattr(
+        "patchwise.docker._docker_client", lambda: _mock_docker_client()
+    )
+    monkeypatch.setattr(DockerManager, "_adopted_owner", None)
+
+    manager = DockerManager("patchwise-base:latest", "c1", tmp_path, "deadbeef")
+
+    assert manager._repo_managed is True
+    assert manager._external_git_dir is None
+
+
 def test_exec_demuxes_interleaved_socket_frames_and_writes_stdin():
     manager = _overlay_manager()
     exec_client = Mock()
